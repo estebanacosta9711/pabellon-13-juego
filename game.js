@@ -2253,6 +2253,7 @@
     renderGame();
     ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, W, H);
     text('PAUSA', W / 2, H / 2 - 70, 60, '#e8d9a8', 'center', 'Georgia, serif');
+    if (G.online) text('En línea la noche sigue corriendo para todos.', W / 2, H / 2 - 22, 16, '#c98a7a');
     for (const b of pauseButtons()) {
       ctx.fillStyle = 'rgba(30,10,10,0.85)'; ctx.fillRect(b.x, b.y, b.w, b.h);
       ctx.strokeStyle = '#7a2a2a'; ctx.lineWidth = 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
