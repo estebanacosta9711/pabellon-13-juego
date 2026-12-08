@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pabellón 13</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: "Courier New", monospace; }
+  canvas {
+    display: block;
+    width: min(100vw, 177.78vh);
+    height: auto;
+    aspect-ratio: 16 / 9;
+    background: #000;
+  }
+  #audioBtn {
+    position: fixed; top: 10px; right: 10px; z-index: 10;
+    background: rgba(30, 10, 10, 0.85); color: #e8d9a8; border: 1px solid #7a2a2a;
+    padding: 6px 12px; font: bold 14px "Courier New", monospace; cursor: pointer; opacity: 0.6;
+  }
+  #audioBtn:hover { opacity: 1; }
+  #audioPanel {
+    position: fixed; top: 50px; right: 10px; z-index: 10; width: 380px;
+    background: rgba(12, 6, 6, 0.96); color: #e8d9a8; border: 1px solid #7a2a2a; padding: 16px;
+  }
+  #audioPanel h3 { margin: 0 0 8px; color: #d06060; }
+  #audioPanel p { margin: 0 0 12px; font-size: 12px; color: #9a917e; line-height: 1.4; }
+  #audioPanel label { display: block; margin: 10px 0 4px; font-size: 13px; font-weight: bold; }
+  #audioPanel select { width: 100%; padding: 4px; background: #1a1010; color: #e8d9a8; border: 1px solid #5a2a2a; }
+  #audioPanel .row { display: flex; gap: 8px; margin-top: 14px; }
+  #audioPanel button {
+    flex: 1; padding: 7px; background: #3a1414; color: #e8d9a8; border: 1px solid #7a2a2a;
+    font: bold 13px "Courier New", monospace; cursor: pointer;
+  }
+  #audioPanel button:hover { background: #5a1c1c; }
+  #status { margin-top: 10px; font-size: 12px; min-height: 16px; }
+  #status.ok { color: #7d7; } #status.err { color: #f77; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720"></canvas>
+
+<button id="audioBtn" title="Elegir parlantes / audífonos">Audio</button>
+<div id="audioPanel" hidden>
+  <h3>Salidas de audio</h3>
+  <p>Elige hasta dos dispositivos y el sonido saldrá por ambos a la vez.
+     Para mostrar los nombres de tus parlantes, el navegador pide permiso de micrófono una vez.
+     No se graba nada.</p>
+  <button id="detect" style="width:100%">Detectar dispositivos</button>
+  <label for="out1">Salida 1</label>
+  <select id="out1"><option value="">Predeterminada de Windows</option></select>
+  <label for="out2">Salida 2 (simultánea)</label>
+  <select id="out2"><option value="">Ninguna</option></select>
+  <div class="row">
+    <button id="test">Probar sonido</button>
+    <button id="close">Cerrar</button>
+  </div>
+  <div id="status"></div>
+</div>
+
+<script src="vendor/peerjs.min.js"></script>
+<script src="game.js"></script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const panel = $('audioPanel'), out1 = $('out1'), out2 = $('out2'), status = $('status');
+  const say = (text, cls = '') => { status.textContent = text; status.className = cls; };
+  const supported = 'setSinkId' in HTMLMediaElement.prototype && navigator.mediaDevices;
+
+  function fill(devs) {
+    const saved = PAB_AUDIO.outputs;
+    const opts = devs
+      .filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications')
+      .map((d) => `<option value="${d.deviceId}">${d.label || 'Dispositivo sin nombre'}</option>`).join('');
+    out1.innerHTML = '<option value="">Predeterminada de Windows</option>' + opts;
+    out2.innerHTML = '<option value="">Ninguna</option>' + opts;
+    out1.value = saved.main || ''; out2.value = saved.second || '';
+    if (out1.value !== (saved.main || '')) out1.value = '';
+    if (out2.value !== (saved.second || '')) out2.value = '';
+  }
+
+  async function listOutputs() {
+    const all = await navigator.mediaDevices.enumerateDevices();
+    return all.filter((d) => d.kind === 'audiooutput');
+  }
+
+  async function detect() {
+    if (!supported) { say('Este navegador no permite elegir la salida. Usa Chrome o Edge.', 'err'); return; }
+    try {
+      say('Pidiendo permiso...');
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+      s.getTracks().forEach((t) => t.stop());
+      const devs = await listOutputs();
+      fill(devs);
+      say(`${devs.filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications').length} salidas encontradas.`, 'ok');
+    } catch (e) {
+      say('No se pudo: ' + (e.message || e.name) + '. Revisa el permiso de micrófono (icono en la barra de direcciones).', 'err');
+    }
+  }
+
+  async function apply() {
+    try {
+      await PAB_AUDIO.set(out1.value, out2.value);
+      say(out2.value ? 'Sonando en dos salidas.' : 'Sonando en una salida.', 'ok');
+    } catch (e) {
+      say('Error al cambiar la salida: ' + (e.message || e.name), 'err');
+    }
+  }
+
+  $('audioBtn').onclick = async () => {
+    $('audioBtn').blur(); // que las teclas vuelvan al juego
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+      PAB_AUDIO.pause();
+      if (supported) {
+        const devs = await listOutputs();
+        if (devs.some((d) => d.label)) fill(devs); // ya hay permiso: llenar sin preguntar
+      } else say('Este navegador no permite elegir la salida. Usa Chrome o Edge.', 'err');
+    }
+  };
+  $('close').onclick = () => { panel.hidden = true; if (document.activeElement) document.activeElement.blur(); };
+  $('detect').onclick = detect;
+  $('test').onclick = () => PAB_AUDIO.test();
+  out1.onchange = apply;
+  out2.onchange = apply;
+})();
+</script>
+</body>
+</html>
