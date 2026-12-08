@@ -12,15 +12,22 @@
   // W x H: tamaño de la pantalla (canvas). 1280x720 horizontal; 720x1280 en un celular vertical (ver setViewport).
   let W = 1280, H = 720, portrait = false, HUD_H = 34;
   const TAU = Math.PI * 2;
-  const T = 40, ROOMS_PER_SIDE = 6;                 // casilla y cuartos por lado del pasillo
-  const COLS = 2 + ROOMS_PER_SIDE * 8, ROWS = 18;   // mapa en casillas
+  const T = 40;                                     // casilla
+  const COLS = 44, ROWS = 27;                       // mapa en casillas (ver PLANO)
   const MAP_W = COLS * T, MAP_H = ROWS * T;         // mapa en píxeles (más grande que la pantalla)
-  const CORR_Y = 9 * T;                             // línea central del pasillo
   const ZOOM_MAX = 2.2;
   let ZOOM_MIN = Math.min(W / MAP_W, H / MAP_H);
-  const PREP_TIME = 25;          // segundos antes de que se apaguen las luces
   const HOUR_LEN = 45;           // segundos reales por hora de juego
   const NIGHT_HOURS = 6;         // 12:00 -> 6:00 AM
+  // Noches (niveles). ghosts = hora de llegada de cada espectro (0 = al apagarse las luces).
+  // hp/dmg multiplican la vida y el golpe del espectro. Ganar una noche desbloquea la siguiente.
+  const NIGHTS = [
+    { ghosts: [0], hp: 0.9, dmg: 0.85, prep: 25, desc: 'Un espectro' },
+    { ghosts: [0], hp: 1.15, dmg: 1.15, prep: 24, desc: 'Un espectro más fuerte' },
+    { ghosts: [0, 2], hp: 0.95, dmg: 0.9, prep: 24, desc: 'Llega otro a las 2 AM' },
+    { ghosts: [0, 1], hp: 1.05, dmg: 1, prep: 22, desc: 'Llega otro a la 1 AM' },
+    { ghosts: [0, 1, 3], hp: 1.15, dmg: 1.1, prep: 20, desc: 'Tres espectros' },
+  ];
   const PR = 13;                 // radio del jugador
   const PLAYER_SPEED = 150;
 
@@ -278,7 +285,8 @@
     if (state === 'menu') {
       for (const b of menuButtons) {
         if (!inRectPt(pt, b)) continue;
-        if (b.bots) { cycleBots(); SFX.init(); SFX.tick(); } else if (b.n === 3) lobbyShow(true); else startGame(b.n);
+        if (b.bots) { cycleBots(); SFX.init(); SFX.tick(); } else if (b.night) { cycleNight(); SFX.init(); SFX.tick(); }
+        else { if (e.pointerType === 'touch') goFullscreen(); if (b.n === 3) lobbyShow(true); else startGame(b.n); }
       }
       return;
     }
@@ -294,6 +302,7 @@
       if (!touch.stick && dist(pt.x, pt.y, s.x, s.y) < s.r * 1.7) { touch.stick = { id: e.pointerId, x: pt.x, y: pt.y }; capture(e); return; }
       if (dist(pt.x, pt.y, a.x, a.y) < a.r * 1.3) { touch.actQueued = true; touch.actId = e.pointerId; touch.walk = null; return; }
       if (inRectPt(pt, pauseRect())) { state = 'paused'; return; }
+      if (canFullscreen() && inRectPt(pt, fsRect())) { toggleFullscreen(); return; }
     }
     // toque dentro del menú de construcción del jugador
     const tp = touchPlayer();
@@ -406,6 +415,8 @@
   const stickPos = () => ({ x: portrait ? 150 : 150, y: H - (portrait ? 200 : 150), r: 78 });
   const actPos = () => ({ x: W - (portrait ? 140 : 150), y: H - (portrait ? 200 : 150), r: 62 });
   const pauseRect = () => ({ x: W - 62, y: HUD_H + 8, w: 50, h: 50 });
+  const fsRect = () => ({ x: W - 122, y: HUD_H + 8, w: 50, h: 50 });  // pantalla completa (si el navegador la permite)
+  const canFullscreen = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
   const inRectPt = (pt, r) => pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
   const touchPlayer = () => (G ? G.players.find((p) => p.local) || null : null);
 
@@ -520,6 +531,32 @@
     botCount = (botCount + 1) % (BOTS_MAX + 1);
     try { localStorage.setItem('pab-bots', String(botCount)); } catch (e) { /* sin almacenamiento */ }
   }
+  // Noches: nightMax = la última desbloqueada en este aparato; nightSel = la que se va a jugar.
+  let nightMax = 1, nightSel = 1;
+  try {
+    nightMax = clamp(parseInt(localStorage.getItem('pab-noche-max'), 10) || 1, 1, NIGHTS.length);
+    nightSel = clamp(parseInt(localStorage.getItem('pab-noche'), 10) || nightMax, 1, nightMax);
+  } catch (e) { /* sin almacenamiento */ }
+  function setNight(n) {
+    nightSel = clamp(n, 1, NIGHTS.length);
+    nightMax = Math.max(nightMax, nightSel);
+    try { localStorage.setItem('pab-noche', String(nightSel)); localStorage.setItem('pab-noche-max', String(nightMax)); } catch (e) { /* sin almacenamiento */ }
+  }
+  const cycleNight = () => setNight(nightSel % nightMax + 1);
+
+  // Pantalla completa: en el celular esconde la barra de la dirección. Se pide al tocar "jugar" (necesita un toque)
+  // y con el botón de las esquinas o la tecla F. En iPhone no existe: ahí sirve "Agregar a inicio" (ver index.html).
+  const isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  function goFullscreen() {
+    const el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req || isFullscreen()) return;
+    try { const pr = req.call(el, { navigationUI: 'hide' }); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* el navegador no lo permite */ }
+  }
+  function toggleFullscreen() {
+    if (!isFullscreen()) { goFullscreen(); return; }
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    try { const pr = exit && exit.call(document); if (pr && pr.catch) pr.catch(() => {}); } catch (e) { /* ya salió */ }
+  }
 
   // Orientación: horizontal 1280x720; si la ventana es más alta que ancha (celular vertical), 720x1280.
   function setViewport() {
@@ -536,41 +573,119 @@
     menuButtons = portrait
       ? labels.map((text, i) => ({ n: i + 1, x: W / 2 - 220, y: 500 + i * 100, w: 440, h: 80, text }))
       : labels.map((text, i) => ({ n: i + 1, x: W / 2 - 405 + i * 275, y: 400, w: 260, h: 70, text }));
-    menuButtons.push(portrait ? { bots: true, x: W / 2 - 220, y: 800, w: 440, h: 64 } : { bots: true, x: W / 2 - 200, y: 488, w: 400, h: 46 });
+    menuButtons.push(portrait ? { bots: true, x: W / 2 - 220, y: 800, w: 440, h: 64 } : { bots: true, x: W / 2 - 405, y: 488, w: 395, h: 46 });
+    menuButtons.push(portrait ? { night: true, x: W / 2 - 220, y: 880, w: 440, h: 64 } : { night: true, x: W / 2 + 10, y: 488, w: 395, h: 46 });
     if (G) clampCam();
   }
   addEventListener('resize', setViewport);
 
   // ---------------------------------------------------------------- mapa
+  // PLANO del pabellón, en casillas. Rectángulos [x0, y0, x1, y1] con los bordes incluidos.
+  // Tres franjas de cuartos separadas por dos pasillos horizontales y cruzadas por dos verticales.
+  // Cada cuarto es una unión de rectángulos (menos `cut`) y tiene una sola puerta en un muro que da al pasillo.
+  // Hay cuartos en L, en U, largos y angostos, y grupos pegados pared con pared para apoyarse entre vecinos.
+  // La cama se pone sola en el fondo (lo más lejos de la puerta).
+  const HALLS = [[1, 8, 42, 9], [1, 17, 42, 18], [14, 1, 15, 25], [28, 1, 29, 25]];
+  const STAIRS = [0, 8, 0, 9];                       // guarida del espectro (solo él puede entrar)
+  const LAIR = { x: 12, y: 9 * T };                  // de donde sale y adonde huye
+  const SPAWN = { x: 21.5 * T, y: 9 * T };           // donde aparecen las personas
+  const LAMP_TILES = [[7, 8], [21, 8], [36, 9], [7, 18], [22, 17], [36, 18], [14, 4], [29, 4], [14, 13], [29, 13], [15, 22], [28, 22]];
+  const ROOM_DEFS = [
+    // franja de arriba (puertas hacia abajo o hacia el pasillo vertical)
+    { rects: [[1, 1, 4, 6]], cut: [[3, 1, 4, 2]], door: [2, 7] },
+    { rects: [[6, 1, 8, 6]], door: [7, 7] },
+    { rects: [[10, 1, 12, 6]], door: [13, 2] },
+    { rects: [[17, 1, 22, 3], [17, 4, 19, 6]], door: [18, 7] },
+    { rects: [[24, 1, 26, 4], [21, 5, 26, 6]], door: [25, 7] },
+    { rects: [[31, 1, 36, 2], [31, 3, 32, 6]], door: [30, 4] },
+    { rects: [[34, 4, 37, 6]], door: [35, 7] },
+    { rects: [[39, 1, 42, 6]], door: [40, 7] },
+    // franja del medio
+    { rects: [[1, 11, 5, 15]], door: [3, 10] },
+    { rects: [[7, 11, 12, 12]], door: [9, 10] },
+    { rects: [[7, 14, 12, 15]], door: [9, 16] },
+    { rects: [[17, 11, 19, 15], [20, 14, 21, 15]], door: [18, 10] },
+    { rects: [[23, 11, 26, 15]], door: [25, 16] },
+    { rects: [[31, 11, 35, 12], [31, 13, 32, 15]], door: [30, 13] },
+    { rects: [[37, 11, 42, 15]], cut: [[37, 11, 38, 12]], door: [40, 16] },
+    // franja de abajo
+    { rects: [[1, 20, 12, 21]], door: [4, 19] },
+    { rects: [[5, 23, 12, 25]], door: [13, 24] },
+    { rects: [[17, 20, 20, 25]], door: [18, 19] },
+    { rects: [[22, 20, 26, 21], [24, 22, 26, 25]], door: [23, 19] },
+    { rects: [[31, 20, 34, 25]], door: [32, 19] },
+    { rects: [[36, 20, 42, 21], [40, 22, 42, 25]], door: [39, 19] },
+  ];
+  const DIRS4 = [[0, 1], [0, -1], [1, 0], [-1, 0]];
+  const inRc = (rc, x, y) => x >= rc[0] && x <= rc[2] && y >= rc[1] && y <= rc[3];
+  const rcPx = (rc) => ({ x: rc[0] * T, y: rc[1] * T, w: (rc[2] - rc[0] + 1) * T, h: (rc[3] - rc[1] + 1) * T });
+  const HALL_PX = HALLS.map(rcPx);
+
+  // grid: 0 pasillo, 1 muro, 2 cuarto, 3 puerta, 4 escaleras. roomOf: índice del cuarto de cada casilla (o -1).
   function buildMap() {
     const grid = [];
     for (let y = 0; y < ROWS; y++) grid.push(new Array(COLS).fill(1));
-    for (let y = 7; y <= 10; y++) for (let x = 0; x <= COLS - 2; x++) grid[y][x] = x === 0 ? 4 : 0; // x=0: escaleras (solo el espectro)
-    const rooms = [];
-    const doorMap = {};
-    for (let side = 0; side < 2; side++) {
-      for (let i = 0; i < ROOMS_PER_SIDE; i++) {
-        const top = side === 0;
-        const left = 1 + i * 8;
-        const y0 = top ? 1 : 12, y1 = top ? 5 : 16;
-        for (let y = y0; y <= y1; y++) for (let x = left; x <= left + 5; x++) grid[y][x] = 2;
-        const dtx = left + 2, dty = top ? 6 : 11;
-        grid[dty][dtx] = 3;
-        const r = {
-          idx: rooms.length, top, x0: left, x1: left + 5, y0, y1,
-          label: String(101 + rooms.length),
-          door: { tx: dtx, ty: dty, level: 1, maxHp: DOOR_HP[0], hp: DOOR_HP[0], closed: false, broken: false, shake: 0, flash: 0 },
-          bed: { tx: left + 3, ty: top ? 1 : 16, level: 1 },
-          entry: { tx: dtx, ty: top ? y1 : y0 },   // casilla junto a la puerta: no se construye en ella
-          items: [],                               // objetos construidos: { k, tx, ty, level, owner, ... }
-          front: { x: dtx * T + T / 2, y: (top ? 7 : 10) * T + T / 2 },
-          doorPt: { x: dtx * T + T / 2, y: dty * T + T / 2 },
-        };
-        doorMap[dtx + ',' + dty] = r;
-        rooms.push(r);
+    const paint = (rc, v) => { for (let y = rc[1]; y <= rc[3]; y++) for (let x = rc[0]; x <= rc[2]; x++) grid[y][x] = v; };
+    HALLS.forEach((h) => paint(h, 0));
+    paint(STAIRS, 4);
+    const roomOf = new Int16Array(COLS * ROWS).fill(-1);
+    const rooms = [], doorMap = {};
+    ROOM_DEFS.forEach((def, idx) => {
+      const cells = [];
+      for (const rc of def.rects) for (let y = rc[1]; y <= rc[3]; y++) for (let x = rc[0]; x <= rc[2]; x++) {
+        if ((def.cut || []).some((c) => inRc(c, x, y)) || roomOf[y * COLS + x] === idx) continue;
+        grid[y][x] = 2; roomOf[y * COLS + x] = idx; cells.push({ tx: x, ty: y, rd: 0 });
       }
-    }
-    return { grid, rooms, doorMap };
+      const [dtx, dty] = def.door;
+      grid[dty][dtx] = 3;
+      // dir: de la puerta hacia el pasillo
+      const out = DIRS4.find(([dx, dy]) => roomOf[(dty - dy) * COLS + dtx - dx] === idx && grid[dty + dy][dtx + dx] === 0);
+      if (!out) throw new Error('Puerta mal puesta en el cuarto ' + (101 + idx));
+      const entry = { tx: dtx - out[0], ty: dty - out[1] };
+      // distancia (en pasos) de cada casilla a la entrada
+      const cellAt = (x, y) => cells.find((c) => c.tx === x && c.ty === y);
+      const seen = new Set([cellAt(entry.tx, entry.ty)]), q = [...seen];
+      for (let i = 0; i < q.length; i++) for (const [dx, dy] of DIRS4) {
+        const n = cellAt(q[i].tx + dx, q[i].ty + dy);
+        if (n && !seen.has(n)) { n.rd = q[i].rd + 1; seen.add(n); q.push(n); }
+      }
+      // cama (2 casillas en horizontal): el par más lejano de la puerta
+      let bed = null;
+      for (const c of cells) {
+        const n = cellAt(c.tx + 1, c.ty);
+        if (n && (!bed || Math.min(c.rd, n.rd) > bed.score)) bed = { tx: c.tx, ty: c.ty, score: Math.min(c.rd, n.rd) };
+      }
+      if (!bed) throw new Error('No cabe la cama en el cuarto ' + (101 + idx));
+      // franjas horizontales del cuarto, en píxeles (para recortar las luces)
+      const rects = [];
+      for (const c of [...cells].sort((a, b) => a.ty - b.ty || a.tx - b.tx)) {
+        const last = rects[rects.length - 1];
+        if (last && last.ty === c.ty && last.tx1 === c.tx - 1) last.tx1 = c.tx;
+        else rects.push({ tx: c.tx, ty: c.ty, tx1: c.tx });
+      }
+      const r = {
+        idx, label: String(101 + idx), cells,
+        x0: Math.min(...cells.map((c) => c.tx)), x1: Math.max(...cells.map((c) => c.tx)),
+        y0: Math.min(...cells.map((c) => c.ty)), y1: Math.max(...cells.map((c) => c.ty)),
+        rects: rects.map((s) => ({ x: s.tx * T, y: s.ty * T, w: (s.tx1 - s.tx + 1) * T, h: T })),
+        dir: { x: out[0], y: out[1] },
+        door: { tx: dtx, ty: dty, level: 1, maxHp: DOOR_HP[0], hp: DOOR_HP[0], closed: false, broken: false, shake: 0, flash: 0 },
+        bed: { tx: bed.tx, ty: bed.ty, level: 1 },
+        entry,                                   // casilla junto a la puerta: no se construye en ella
+        items: [],                               // objetos construidos: { k, tx, ty, level, owner, ... }
+        front: { x: (dtx + out[0]) * T + T / 2, y: (dty + out[1]) * T + T / 2 },
+        doorPt: { x: dtx * T + T / 2, y: dty * T + T / 2 },
+      };
+      // casillas para construir, de la más cercana a la puerta a la más lejana (los bots las usan en ese orden);
+      // a igual distancia, primero las de los costados de la entrada
+      r.slots = cells.filter((c) => canBuildOn(r, c.tx, c.ty, roomOf))
+        .sort((a, b) => a.rd - b.rd || (Math.abs(b.tx - entry.tx) + Math.abs(b.ty - entry.ty)) - (Math.abs(a.tx - entry.tx) + Math.abs(a.ty - entry.ty)) || a.tx - b.tx || a.ty - b.ty)
+        .map((c) => ({ tx: c.tx, ty: c.ty }));
+      doorMap[dtx + ',' + dty] = r;
+      rooms.push(r);
+    });
+    const lamps = LAMP_TILES.map(([x, y]) => ({ x: x * T + T / 2, y: y * T + T / 2, on: 1, t: 0, dead: false }));
+    return { grid, rooms, doorMap, roomOf, lamps };
   }
 
   function isSolid(tx, ty) {
@@ -591,10 +706,9 @@
     return false;
   }
   function roomAt(x, y) {
-    for (const r of G.rooms) {
-      if (x >= r.x0 * T && x < (r.x1 + 1) * T && y >= r.y0 * T && y < (r.y1 + 1) * T) return r.idx;
-    }
-    return -1;
+    const tx = Math.floor(x / T), ty = Math.floor(y / T);
+    if (tx < 0 || ty < 0 || tx >= COLS || ty >= ROWS) return -1;
+    return G.roomOf[ty * COLS + tx];
   }
   const bedRect = (r) => ({ x: r.bed.tx * T, y: r.bed.ty * T, w: 2 * T, h: T });
   const inRect = (x, y, b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
@@ -620,18 +734,24 @@
   }
 
   // Mundo vacío (mapa, espectro, listas). Lo usan la partida local, el anfitrión y el invitado.
-  function newWorld() {
-    const m = buildMap();
+  // i = número de espectro (0, 1, 2): cada uno se ve un poco distinto y llega a su hora (NIGHTS[].ghosts).
+  function makeGhost(i, night) {
+    const N = NIGHTS[night - 1], hp = Math.round(140 * N.hp);
     return {
-      grid: m.grid, rooms: m.rooms, doorMap: m.doorMap,
-      players: [], phase: 'prep', prepT: PREP_TIME, nightT: 0, hour: 0,
-      ghost: {
-        x: 10, y: 360, state: 'waiting', hp: 140, maxHp: 140, level: 1, dmg: 9, alpha: 0,
-        targetRoom: -1, targetPlayer: null, route: [], timer: 0, hitCd: 0, flash: 0, retarget: 0, t: 0, ambushHour: -1,
-        stun: 0, slowMul: 1,
-      },
+      i, comeAt: N.ghosts[i] || 0, x: LAIR.x, y: LAIR.y, state: 'waiting', hp, maxHp: hp, level: 1, dmg: 9 * N.dmg, alpha: 0,
+      targetRoom: -1, targetPlayer: null, route: [], timer: 0, hitCd: 0, flash: 0, retarget: 0, t: i * 1.3, ambushHour: -1,
+      stun: 0, slowMul: 1,
+    };
+  }
+  // Mundo vacío (mapa, espectros, listas). Lo usan la partida local, el anfitrión y el invitado.
+  function newWorld(night = 1) {
+    const m = buildMap(), N = NIGHTS[night - 1];
+    const ghosts = N.ghosts.map((_, i) => makeGhost(i, night));
+    return {
+      grid: m.grid, rooms: m.rooms, doorMap: m.doorMap, roomOf: m.roomOf, lamps: m.lamps,
+      night, players: [], phase: 'prep', prepT: N.prep, nightT: 0, hour: 0,
+      ghosts, ghost: ghosts[0], // ghost: el primero (lo leen las pruebas)
       shots: [], bolts: [], parts: [], floats: [], msgs: [],
-      lamps: Array.from({ length: ROOMS_PER_SIDE }, (_, i) => 5 + i * 8).map((tx) => ({ x: tx * T + T / 2, y: CORR_Y, on: 1, t: 0, dead: false })),
       shake: 0, flickerT: 0, lightMul: 1, scareT: rand(18, 26), shadow: null,
       danger: 0, hbT: 0, js: null, stats: { caught: 0 }, result: null, overT: 0, online: false,
     };
@@ -656,19 +776,19 @@
   function startGame(n, net = null) {
     mode = n;
     SFX.init(); SFX.startDrone(); SFX.drone(0.035);
-    G = newWorld();
+    G = newWorld(nightSel);
     if (net) {
       G.online = true;
       net.forEach((h, i) => {
-        const p = makePlayer(h.id, 28 * T + (i % 2 ? 18 : -18), 8 * T + 10 + i * 18, PLAYER_COLORS[h.id - 1], CONTROLS_1P);
+        const p = makePlayer(h.id, SPAWN.x + (i % 2 ? 18 : -18), SPAWN.y - 26 + i * 18, PLAYER_COLORS[h.id - 1], CONTROLS_1P);
         p.local = !h.conn; p.remote = !!h.conn; p.conn = h.conn || null;
         G.players.push(p);
       });
     } else if (n === 1) {
-      G.players.push(makePlayer(1, 28 * T, 9 * T, PLAYER_COLORS[0], CONTROLS_1P));
+      G.players.push(makePlayer(1, SPAWN.x, SPAWN.y, PLAYER_COLORS[0], CONTROLS_1P));
     } else {
-      G.players.push(makePlayer(1, 28 * T, 8 * T + 10, PLAYER_COLORS[0], CONTROLS_P1));
-      G.players.push(makePlayer(2, 28 * T, 9 * T + 30, PLAYER_COLORS[1], CONTROLS_P2));
+      G.players.push(makePlayer(1, SPAWN.x, SPAWN.y - 20, PLAYER_COLORS[0], CONTROLS_P1));
+      G.players.push(makePlayer(2, SPAWN.x, SPAWN.y + 20, PLAYER_COLORS[1], CONTROLS_P2));
     }
     const nh = Math.max(...G.players.map((p) => p.id));
     for (let i = 0; i < botCount; i++) G.players.push(makeBot(nh + 1 + i, i)); // ids después de la última persona
@@ -703,8 +823,8 @@
   // ---- casillas de construcción
   const tileOf = (p) => ({ tx: Math.floor(p.x / T), ty: Math.floor(p.y / T) });
   const itemAt = (r, tx, ty) => r.items.find((it) => it.tx === tx && it.ty === ty) || null;
-  function canBuildOn(r, tx, ty) {
-    if (tx < r.x0 || tx > r.x1 || ty < r.y0 || ty > r.y1) return false;
+  function canBuildOn(r, tx, ty, roomOf = G.roomOf) {
+    if (tx < 0 || ty < 0 || tx >= COLS || ty >= ROWS || roomOf[ty * COLS + tx] !== r.idx) return false;
     if (ty === r.bed.ty && (tx === r.bed.tx || tx === r.bed.tx + 1)) return false;
     if (tx === r.entry.tx && ty === r.entry.ty) return false;
     return true;
@@ -810,31 +930,33 @@
   // ---------------------------------------------------------------- bots
   // Los bots juegan con las mismas reglas que una persona: solo llenan p.input = { dx, dy, act }
   // (caminan por casillas, presionan acción y navegan el menú de construcción con flechas).
-  // Planes en coordenadas del cuarto: cx 0..5 de izquierda a derecha, rd 0..4 desde la puerta (cama: cx 3-4, rd 4).
-  const relTile = (r, cx, rd) => ({ tx: r.x0 + cx, ty: r.top ? r.y1 - rd : r.y0 + rd });
+  // Planes por "ranura": s = índice en r.slots (casillas para construir, de la más cercana a la puerta a la más lejana).
+  // En un cuarto chico puede no existir la ranura: ese paso se salta.
+  const relTile = (r, s) => r.slots[s] || null;
   const BOT_PLANS = [
     // defensor: dos torretas de grapas y puerta fuerte
-    [{ door: 2 }, { k: 'grapas', cx: 0, rd: 1 }, { door: 3 }, { k: 'grapas', cx: 5, rd: 1 }, { bed: 2 }, { door: 4 }, { bed: 3 },
-      { k: 'grapas', cx: 0, rd: 1, lv: 2 }, { k: 'grapas', cx: 5, rd: 1, lv: 2 }, { door: 5 }, { bed: 4 },
-      { k: 'grapas', cx: 0, rd: 1, lv: 3 }, { k: 'grapas', cx: 5, rd: 1, lv: 3 }],
+    [{ door: 2 }, { k: 'grapas', s: 0 }, { door: 3 }, { k: 'grapas', s: 1 }, { bed: 2 }, { door: 4 }, { bed: 3 },
+      { k: 'grapas', s: 0, lv: 2 }, { k: 'grapas', s: 1, lv: 2 }, { door: 5 }, { bed: 4 },
+      { k: 'grapas', s: 0, lv: 3 }, { k: 'grapas', s: 1, lv: 3 }],
     // constructor: usa de todo
-    [{ door: 2 }, { k: 'grapas', cx: 0, rd: 1 }, { door: 3 }, { k: 'grapas', cx: 5, rd: 1 }, { bed: 2 }, { door: 4 }, { bed: 3 },
-      { k: 'consola', cx: 0, rd: 2 }, { k: 'velas', cx: 1, rd: 0 }, { k: 'mina', cx: 3, rd: 0 }, { k: 'herramientas', cx: 1, rd: 2 },
-      { k: 'grapas', cx: 0, rd: 1, lv: 2 }, { k: 'grapas', cx: 5, rd: 1, lv: 2 }, { k: 'tesla', cx: 5, rd: 2 }, { k: 'espejo', cx: 4, rd: 1 },
-      { door: 5 }, { bed: 4 }, { k: 'alcancia', cx: 5, rd: 3 }, { k: 'sal', cx: 0, rd: 3 }, { k: 'velas', cx: 1, rd: 0, lv: 2 },
-      { k: 'tesla', cx: 5, rd: 2, lv: 2 }, { k: 'grapas', cx: 0, rd: 1, lv: 3 }, { k: 'grapas', cx: 5, rd: 1, lv: 3 }],
+    [{ door: 2 }, { k: 'grapas', s: 0 }, { door: 3 }, { k: 'grapas', s: 1 }, { bed: 2 }, { door: 4 }, { bed: 3 },
+      { k: 'consola', s: 5 }, { k: 'velas', s: 2 }, { k: 'mina', s: 3 }, { k: 'herramientas', s: 6 },
+      { k: 'grapas', s: 0, lv: 2 }, { k: 'grapas', s: 1, lv: 2 }, { k: 'tesla', s: 4 }, { k: 'espejo', s: 7 },
+      { door: 5 }, { bed: 4 }, { k: 'alcancia', s: 9 }, { k: 'sal', s: 8 }, { k: 'velas', s: 2, lv: 2 },
+      { k: 'tesla', s: 4, lv: 2 }, { k: 'grapas', s: 0, lv: 3 }, { k: 'grapas', s: 1, lv: 3 }],
     // ahorrador: primero la cama, después se defiende
-    [{ bed: 2 }, { door: 2 }, { k: 'grapas', cx: 0, rd: 1 }, { bed: 3 }, { door: 3 }, { k: 'consola', cx: 0, rd: 2 },
-      { k: 'grapas', cx: 5, rd: 1 }, { door: 4 }, { bed: 4 }, { k: 'velas', cx: 1, rd: 0 }, { k: 'grapas', cx: 0, rd: 1, lv: 2 },
-      { k: 'grapas', cx: 5, rd: 1, lv: 2 }, { door: 5 }, { bed: 5 }, { k: 'grapas', cx: 0, rd: 1, lv: 3 }, { k: 'grapas', cx: 5, rd: 1, lv: 3 }],
+    [{ bed: 2 }, { door: 2 }, { k: 'grapas', s: 0 }, { bed: 3 }, { door: 3 }, { k: 'consola', s: 5 },
+      { k: 'grapas', s: 1 }, { door: 4 }, { bed: 4 }, { k: 'velas', s: 2 }, { k: 'grapas', s: 0, lv: 2 },
+      { k: 'grapas', s: 1, lv: 2 }, { door: 5 }, { bed: 5 }, { k: 'grapas', s: 0, lv: 3 }, { k: 'grapas', s: 1, lv: 3 }],
     // dormilón: confía en la cama y en una sola torreta
-    [{ bed: 2 }, { bed: 3 }, { k: 'grapas', cx: 5, rd: 1 }, { door: 2 }, { bed: 4 }, { door: 3 }, { k: 'grapas', cx: 5, rd: 1, lv: 2 },
-      { bed: 5 }, { door: 4 }, { k: 'grapas', cx: 5, rd: 1, lv: 3 }],
+    [{ bed: 2 }, { bed: 3 }, { k: 'grapas', s: 1 }, { door: 2 }, { bed: 4 }, { door: 3 }, { k: 'grapas', s: 1, lv: 2 },
+      { bed: 5 }, { door: 4 }, { k: 'grapas', s: 1, lv: 3 }],
   ];
 
   function makeBot(id, i) {
     let x, y;
-    do { x = rand(5 * T, MAP_W - 3 * T); y = rand(7.5 * T, 10.5 * T); } while (Math.abs(x - 28 * T) < 2 * T); // lejos de las personas
+    // en una casilla del pasillo, lejos de donde aparecen las personas
+    do { const h = pick(HALLS); x = rand(h[0] + 0.4, h[2] + 0.6) * T; y = rand(h[1] + 0.4, h[3] + 0.6) * T; } while (dist(x, y, SPAWN.x, SPAWN.y) < 4 * T);
     const p = makePlayer(id, x, y, '#c8b8a0', null);
     p.bot = true; p.local = false; p.name = BOT_NAMES[i % BOT_NAMES.length];
     p.lookIdx = (i + 2) % LOOKS.length; p.look = LOOKS[p.lookIdx];
@@ -880,14 +1002,16 @@
   function stepDone(r, s) {
     if (s.door) return r.door.level >= s.door;
     if (s.bed) return r.bed.level >= s.bed;
-    const t = relTile(r, s.cx, s.rd), it = itemAt(r, t.tx, t.ty);
+    const t = relTile(r, s.s);
+    if (!t) return true; // el cuarto es chico: no hay esa casilla
+    const it = itemAt(r, t.tx, t.ty);
     if (!it) return !!s.lv; // mejorar algo que no existe: saltar
     return it.k !== s.k || it.level >= (s.lv || 1);
   }
   function stepCost(r, s) {
     if (s.door) return { o: DOOR_COST[r.door.level - 1] };
     if (s.bed) return { o: BED_COST[r.bed.level - 1] };
-    const t = relTile(r, s.cx, s.rd), it = itemAt(r, t.tx, t.ty);
+    const t = relTile(r, s.s), it = itemAt(r, t.tx, t.ty);
     return ITEMS[s.k].cost[it ? it.level : 0];
   }
 
@@ -902,7 +1026,7 @@
     if (!s || !canPay(p, stepCost(r, s))) return bed;
     if (s.door) return { ...r.entry, act: true };
     if (s.bed) return { ...bed, act: true, sleep: false };
-    const t = relTile(r, s.cx, s.rd);
+    const t = relTile(r, s.s);
     return { tx: t.tx, ty: t.ty, act: true, want: s.lv ? null : s.k };
   }
 
@@ -965,13 +1089,32 @@
     const d = G.doorMap[Math.floor(gh.x / T) + ',' + Math.floor(gh.y / T)];
     return d ? d.idx : -1;
   }
+  // Ruta del espectro: BFS por casillas (pasillos, puertas, cuartos y escaleras; no atraviesa muros).
+  // Se dejan solo las esquinas, y el último punto es el destino exacto.
+  const ghostPrev = new Int32Array(COLS * ROWS);
   function buildRoute(gh, goalRoom, gx, gy) {
-    const route = [];
-    const cur = ghostRoom(gh);
-    if (cur >= 0 && cur !== goalRoom) { const r = G.rooms[cur]; route.push({ ...r.doorPt }, { ...r.front }); }
-    if (goalRoom >= 0 && cur !== goalRoom) { const r = G.rooms[goalRoom]; route.push({ ...r.front }, { ...r.doorPt }); }
-    route.push({ x: gx, y: gy });
-    gh.route = route;
+    const tile = (x, y) => clamp(Math.floor(y / T), 0, ROWS - 1) * COLS + clamp(Math.floor(x / T), 0, COLS - 1);
+    const start = tile(gh.x, gh.y), goal = tile(gx, gy), path = [];
+    ghostPrev.fill(-1); ghostPrev[start] = start;
+    const q = [start];
+    for (let i = 0; i < q.length && ghostPrev[goal] < 0; i++) {
+      const c = q[i], cx = c % COLS, cy = (c - cx) / COLS;
+      for (const [dx, dy] of DIRS4) {
+        const nx = cx + dx, ny = cy + dy, n = ny * COLS + nx;
+        if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS || ghostPrev[n] >= 0 || G.grid[ny][nx] === 1) continue;
+        ghostPrev[n] = c; q.push(n);
+      }
+    }
+    if (ghostPrev[goal] >= 0) for (let c = goal; c !== start; c = ghostPrev[c]) path.push(c);
+    path.reverse(); path.pop(); // la última casilla la reemplaza el punto exacto
+    const pts = path.map((c) => ({ x: (c % COLS) * T + T / 2, y: Math.floor(c / COLS) * T + T / 2 }));
+    pts.push({ x: gx, y: gy });
+    // quitar los puntos intermedios de los tramos rectos
+    gh.route = pts.filter((p, i) => {
+      if (i === 0 || i === pts.length - 1) return true;
+      const a = pts[i - 1], b = pts[i + 1];
+      return !((a.x === p.x && p.x === b.x) || (a.y === p.y && p.y === b.y));
+    });
   }
   function followRoute(gh, speed, dt) {
     let step = speed * dt;
@@ -1015,7 +1158,9 @@
     gh.targetPlayer = null;
     const occ = G.rooms.filter(roomHasAlive);
     let total = 0;
-    const ws = occ.map((r) => { const w = 1.6 - r.door.hp / r.door.maxHp; total += w; return w; });
+    // más peso a las puertas dañadas; menos a los cuartos que ya está atacando otro espectro
+    const taken = (r) => G.ghosts.some((o) => o !== gh && o.targetRoom === r.idx && ['hunt', 'attack', 'vanish'].includes(o.state));
+    const ws = occ.map((r) => { const w = (1.6 - r.door.hp / r.door.maxHp) * (taken(r) ? 0.25 : 1); total += w; return w; });
     let roll = Math.random() * total, chosen = occ[0];
     for (let i = 0; i < occ.length; i++) { roll -= ws[i]; if (roll <= 0) { chosen = occ[i]; break; } }
     gh.targetRoom = chosen.idx;
@@ -1050,9 +1195,9 @@
     }
   }
 
-  function catchPlayer(p) {
+  function catchPlayer(p, gh) {
     p.alive = false; p.onBed = false; p.menu = null;
-    G.ghost.state = 'choose'; G.ghost.targetPlayer = null;
+    gh.state = 'choose'; gh.targetPlayer = null;
     if (p.bot) { p.ai.queue = []; p.ai.walk = null; } else G.stats.caught++;
     // cada aparato lo vive distinto: la víctima ve el susto; los demás lo oyen de lejos
     if (NET.role === 'host') NET.events.push(['c', p.id]);
@@ -1072,8 +1217,7 @@
     msg(`Atraparon a ${p.bot ? p.name : 'J' + p.id}...`, 3.5);
   }
 
-  function updateGhost(dt) {
-    const gh = G.ghost;
+  function updateGhost(gh, dt) {
     gh.t += dt; gh.flash = Math.max(0, gh.flash - dt);
     const fade = (target, k = 3) => { gh.alpha += (target - gh.alpha) * Math.min(1, dt * k); };
     // espejo bendito: aturdido no se mueve ni golpea
@@ -1085,15 +1229,15 @@
     switch (gh.state) {
       case 'waiting':
         fade(0);
-        if (G.phase === 'night') {
+        if (G.phase === 'night' && G.nightT >= gh.comeAt * HOUR_LEN) {
           if (!gh.spawning) {
             gh.spawning = true; gh.timer = 3.5;
-            msg('Algo sube por las escaleras...', 4);
+            msg(['Algo sube por las escaleras...', 'Se oyen otros pasos en la escalera...', 'Algo más viene subiendo...'][gh.i] || 'Algo sube...', 4);
             SFX.whisper(-0.9);
             for (let i = 0; i < 4; i++) SFX.knock(0.25 + i * 0.08, -0.9, 0.6 + i * 0.7); // pasos que suben
           }
           gh.timer -= dt;
-          if (gh.timer <= 0) { gh.state = 'choose'; gh.x = 10; gh.y = 360; }
+          if (gh.timer <= 0) { gh.state = 'choose'; gh.x = LAIR.x; gh.y = LAIR.y; }
         }
         break;
       case 'choose':
@@ -1110,7 +1254,7 @@
           if (pr && pr.door.closed && !pr.door.broken && ghostRoom(gh) !== p.room) { gh.state = 'choose'; break; }
           if (gh.retarget <= 0) { buildRoute(gh, p.room, p.x, p.y); gh.retarget = 0.4; }
           followRoute(gh, 95 + gh.level * 5, sdt);
-          if (dist(gh.x, gh.y, p.x, p.y) < 26) catchPlayer(p);
+          if (dist(gh.x, gh.y, p.x, p.y) < 26) catchPlayer(p, gh);
         } else {
           const r = G.rooms[gh.targetRoom];
           if (!roomHasAlive(r)) { gh.state = 'choose'; break; }
@@ -1142,19 +1286,22 @@
         gh.retarget -= dt;
         if (gh.retarget <= 0) { buildRoute(gh, p.room, p.x, p.y); gh.retarget = 0.3; }
         followRoute(gh, 165 + gh.level * 6, sdt);
-        if (dist(gh.x, gh.y, p.x, p.y) < 26) catchPlayer(p);
+        if (dist(gh.x, gh.y, p.x, p.y) < 26) catchPlayer(p, gh);
         break;
       }
       case 'retreat':
         fade(0.7);
-        if (followRoute(gh, travelSpeed(gh, 135), dt)) { gh.state = 'healing'; gh.timer = 8; }
+        gh.retreatT = (gh.retreatT || 0) + dt;
+        // si huyó desde cerca de las escaleras descansa más: así los cuartos vecinos de la guarida no reciben
+        // golpes casi sin pausa (el viaje de ida y vuelta de un cuarto lejano dura ~5 s más)
+        if (followRoute(gh, travelSpeed(gh, 135), dt)) { gh.state = 'healing'; gh.timer = 8 + 2 * Math.max(0, 5 - gh.retreatT); gh.retreatT = 0; }
         break;
       case 'healing':
         fade(0);
         gh.timer -= dt;
         if (gh.timer <= 0) {
           levelUp(gh); gh.hp = gh.maxHp; gh.state = 'choose';
-          msg('El espectro regresa... más furioso.', 3.5);
+          msg(gh.i ? 'Uno de los espectros regresa... más furioso.' : 'El espectro regresa... más furioso.', 3.5);
           SFX.whisper(-0.8);
         }
         break;
@@ -1175,14 +1322,13 @@
     }
   }
 
-  function damageGhost(dmg) {
-    const gh = G.ghost;
+  function damageGhost(gh, dmg) {
     gh.hp -= dmg; gh.flash = 0.15;
     burst(gh.x, gh.y, 5, '#c9a6ff', 100, 3);
     if (Math.random() < 0.35) SFX.shriek(at(gh.x));
     if (gh.hp <= gh.maxHp * 0.3 && ['hunt', 'attack', 'invade'].includes(gh.state)) {
-      gh.state = 'retreat'; gh.targetPlayer = null;
-      buildRoute(gh, -1, 10, 360);
+      gh.state = 'retreat'; gh.targetPlayer = null; gh.retreatT = 0;
+      buildRoute(gh, -1, LAIR.x, LAIR.y);
       msg('El espectro huye chillando...', 3);
       SFX.tone(1100, 1, { type: 'sawtooth', freqEnd: 150, gain: 0.12, pan: at(gh.x) });
     }
@@ -1190,7 +1336,6 @@
 
   // ---------------------------------------------------------------- bucle de juego
   function updateGame(dt) {
-    const gh = G.ghost;
     if (G.result) return;
     if (G.overT > 0 && (G.overT -= dt) <= 0) { G.result = 'over'; return; }
     // fases y reloj
@@ -1210,7 +1355,7 @@
         if (h >= NIGHT_HOURS) { G.result = 'win'; return; }
         SFX.bell();
         msg(`${h}:00 AM`, 3);
-        if (h === 2 || h === 4) { levelUp(gh); msg('El aire se vuelve más frío...', 3.5, 2); }
+        if (h === 2 || h === 4) { G.ghosts.forEach(levelUp); msg('El aire se vuelve más frío...', 3.5, 2); }
       }
     }
 
@@ -1225,15 +1370,15 @@
       }
     }
 
-    updateGhost(dt);
+    for (const gh of G.ghosts) updateGhost(gh, dt);
 
     updateItems(dt);
     for (const s of G.shots) {
       s.life -= dt;
-      const d = dist(s.x, s.y, gh.x, gh.y);
+      const gh = s.gh, d = dist(s.x, s.y, gh.x, gh.y);  // cada disparo persigue al espectro al que apuntó
       if (!ghostActive(gh)) { s.life = Math.min(s.life, 0.2); continue; }
       if (d < 16) {
-        damageGhost(s.dmg); s.life = 0;
+        damageGhost(gh, s.dmg); s.life = 0;
         if (s.big) { burst(gh.x, gh.y, 18, '#f4f4f4', 180, 4); SFX.boom(at(gh.x)); G.shake = Math.max(G.shake, 5); }
         continue;
       }
@@ -1247,7 +1392,6 @@
   // Efectos que cada aparato calcula por su cuenta (también los invitados): partículas, textos, parpadeos,
   // sustos aleatorios y latidos según el peligro de SU jugador. No cambian la partida.
   function updateFx(dt) {
-    const gh = G.ghost;
     for (const s of G.shots) if (Math.random() < 0.6) G.parts.push({ x: s.x, y: s.y, vx: 0, vy: 0, life: 0.3, max: 0.3, color: s.trail, size: s.size * 0.7 });
     for (const q of G.parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vx *= 0.92; q.vy *= 0.92; q.life -= dt; }
     G.parts = G.parts.filter((q) => q.life > 0);
@@ -1260,7 +1404,7 @@
     for (const l of G.lamps) {
       if (G.phase === 'prep') { l.on = 1; continue; }
       if (l.dead) { l.on = 0; continue; }
-      const near = gh.alpha > 0.3 && dist(l.x, l.y, gh.x, gh.y) < 230;
+      const near = G.ghosts.some((gh) => gh.alpha > 0.3 && dist(l.x, l.y, gh.x, gh.y) < 230);
       l.t -= dt;
       if (l.t <= 0) {
         if (near) { l.on = Math.random() < 0.35 ? 1 : 0; l.t = rand(0.03, 0.14); }
@@ -1287,14 +1431,16 @@
     let danger = 0;
     for (const p of G.humans) {
       if (!p.alive || !p.local) continue;
-      if (gh.state === 'attack' && p.room === gh.targetRoom) {
-        const d = G.rooms[p.room].door;
-        danger = Math.max(danger, 0.35 + 0.65 * (1 - d.hp / d.maxHp));
-      }
-      if ((gh.state === 'invade' || gh.state === 'hunt') && gh.targetPlayer === p) danger = Math.max(danger, 0.85);
-      if (gh.alpha > 0.3) {
-        const dd = dist(gh.x, gh.y, p.x, p.y);
-        if (dd < 300) danger = Math.max(danger, (1 - dd / 300) * 0.9);
+      for (const gh of G.ghosts) {
+        if (gh.state === 'attack' && p.room === gh.targetRoom) {
+          const d = G.rooms[p.room].door;
+          danger = Math.max(danger, 0.35 + 0.65 * (1 - d.hp / d.maxHp));
+        }
+        if ((gh.state === 'invade' || gh.state === 'hunt') && gh.targetPlayer === p) danger = Math.max(danger, 0.85);
+        if (gh.alpha > 0.3) {
+          const dd = dist(gh.x, gh.y, p.x, p.y);
+          if (dd < 300) danger = Math.max(danger, (1 - dd / 300) * 0.9);
+        }
       }
     }
     G.danger += (danger - G.danger) * Math.min(1, dt * 3);
@@ -1304,27 +1450,35 @@
     G.shake = Math.max(0, G.shake - dt * 25);
   }
 
-  // Objetos construidos: armas, trampas, economía y soporte.
+  // Objetos construidos: armas, trampas, economía y soporte. Con varios espectros, cada arma apunta al más cercano.
+  function nearestGhost(x, y) {
+    let best = null, bd = Infinity;
+    for (const gh of G.ghosts) {
+      if (!ghostActive(gh)) continue;
+      const d = dist(x, y, gh.x, gh.y);
+      if (d < bd) { bd = d; best = gh; }
+    }
+    return { gh: best, d: bd };
+  }
   function updateItems(dt) {
-    const gh = G.ghost, active = ghostActive(gh);
-    let slow = 1;
+    for (const gh of G.ghosts) gh.slowNext = 1;
     for (const r of G.rooms) for (const it of r.items) {
       const D = ITEMS[it.k], L = it.level - 1, cx = it.tx * T + T / 2, cy = it.ty * T + T / 2;
       it.cd -= dt; it.pulse = Math.max(0, it.pulse - dt);
-      const d = active ? dist(cx, cy, gh.x, gh.y) : Infinity;
+      const { gh, d } = nearestGhost(cx, cy);
       const owner = G.players.find((p) => p.id === it.owner && p.alive);
       switch (it.k) {
         case 'grapas':
           if (it.cd <= 0 && d <= D.range) {
             it.cd = D.int; it.pulse = 0.25;
-            G.shots.push({ x: cx, y: cy - 8, dmg: D.dmg[L], life: 2.5, speed: 430, size: 3, color: '#d8dde6', trail: '#9aa3b0' });
+            G.shots.push({ gh, x: cx, y: cy - 8, dmg: D.dmg[L], life: 2.5, speed: 430, size: 3, color: '#d8dde6', trail: '#9aa3b0' });
             SFX.shoot(at(cx));
           }
           break;
         case 'sal':
           if (it.cd <= 0 && d <= D.range) {
             it.cd = D.int; it.pulse = 0.4;
-            G.shots.push({ x: cx, y: cy - 6, dmg: D.dmg[L], life: 3, speed: 300, size: 6, color: '#ffffff', trail: '#e8e2d0', big: true });
+            G.shots.push({ gh, x: cx, y: cy - 6, dmg: D.dmg[L], life: 3, speed: 300, size: 6, color: '#ffffff', trail: '#e8e2d0', big: true });
             SFX.knock(0.4, at(cx));
           }
           break;
@@ -1332,7 +1486,7 @@
           if (it.cd <= 0 && d <= D.range) {
             it.cd = D.int; it.pulse = 0.3;
             G.bolts.push({ x1: cx, y1: cy - 14, x2: gh.x, y2: gh.y - 8, t: 0.22 });
-            damageGhost(D.dmg[L]); SFX.zap(at(cx));
+            damageGhost(gh, D.dmg[L]); SFX.zap(at(cx));
           }
           break;
         case 'mina':
@@ -1340,11 +1494,12 @@
           else if (d <= D.range) {
             it.rearm = D.rearm[L]; it.pulse = 0.5;
             burst(cx, cy, 26, '#f4f4f4', 220, 4); burst(cx, cy, 10, '#ff8040', 160, 4);
-            damageGhost(D.dmg[L]); SFX.boom(at(cx)); G.shake = Math.max(G.shake, 8);
+            for (const o of G.ghosts) if (ghostActive(o) && dist(cx, cy, o.x, o.y) <= D.range) damageGhost(o, D.dmg[L]);
+            SFX.boom(at(cx)); G.shake = Math.max(G.shake, 8);
           }
           break;
         case 'velas':
-          if (d <= D.range) { slow = Math.min(slow, D.slow[L]); it.pulse = 0.2; }
+          for (const o of G.ghosts) if (ghostActive(o) && dist(cx, cy, o.x, o.y) <= D.range) { o.slowNext = Math.min(o.slowNext, D.slow[L]); it.pulse = 0.2; }
           break;
         case 'consola':
         case 'alcancia':
@@ -1363,14 +1518,17 @@
         case 'espejo':
           if (it.cd <= 0 && d <= D.range) {
             it.cd = D.int[L]; it.pulse = 0.6;
-            gh.stun = D.stun[L]; gh.flash = 0.3;
-            burst(gh.x, gh.y - 10, 16, '#dff4ff', 150, 3);
+            for (const o of G.ghosts) {
+              if (!ghostActive(o) || dist(cx, cy, o.x, o.y) > D.range) continue;
+              o.stun = D.stun[L]; o.flash = 0.3;
+              burst(o.x, o.y - 10, 16, '#dff4ff', 150, 3);
+            }
             SFX.chime(at(cx));
           }
           break;
       }
     }
-    gh.slowMul = slow;
+    for (const gh of G.ghosts) gh.slowMul = gh.slowNext;
   }
 
   function randomScare() {
@@ -1378,7 +1536,7 @@
     if (ev === 'flicker') { G.flickerT = rand(0.6, 1.4); SFX.noise(0.3, { freq: 5000, q: 2, gain: 0.04 }); }
     else if (ev === 'whisper') SFX.whisper(rand(-1, 1));
     else if (ev === 'knock') {
-      const rooms = G.rooms.filter((r) => roomHasAlive(r) && r.idx !== G.ghost.targetRoom);
+      const rooms = G.rooms.filter((r) => roomHasAlive(r) && !G.ghosts.some((gh) => gh.targetRoom === r.idx));
       if (!rooms.length) { SFX.whisper(rand(-1, 1)); return; }
       const r = pick(rooms);
       for (let i = 0; i < 3; i++) setTimeout(() => { if (G && state === 'play') { r.door.shake = 0.2; quiet(() => SFX.knock(0.45, at(r.doorPt.x))); } }, i * 380);
@@ -1386,7 +1544,9 @@
       const fromLeft = Math.random() < 0.5;
       // cruza lo que se ve en pantalla, de borde a borde
       const left = toWorld(0, 0).x, right = toWorld(W, 0).x, v = (right - left + 80) / 2;
-      G.shadow = { x: fromLeft ? left - 40 : right + 40, v: fromLeft ? v : -v, y: rand(300, 420), t: 0 };
+      // a la altura del pasillo horizontal más cercano a la cámara
+      const hy = HALLS.filter((h) => h[1] === h[3] - 1).map((h) => (h[1] + 1) * T).sort((a, b) => Math.abs(a - cam.y) - Math.abs(b - cam.y))[0];
+      G.shadow = { x: fromLeft ? left - 40 : right + 40, v: fromLeft ? v : -v, y: hy + rand(-15, 25), t: 0 };
       SFX.whoosh(fromLeft ? -0.6 : 0.6);
     }
   }
@@ -1395,49 +1555,96 @@
   function renderBackground() {
     const c = document.createElement('canvas'); c.width = MAP_W; c.height = MAP_H;
     const g = c.getContext('2d');
-    g.fillStyle = '#050507'; g.fillRect(0, 0, MAP_W, MAP_H);
+    const v = (x, y) => (x < 0 || y < 0 || x >= COLS || y >= ROWS ? 1 : G.grid[y][x]);
+    const noise = (x, y) => Math.abs((x * 73856093) ^ (y * 19349663)) % 7 / 7; // variación fija por casilla
+    g.fillStyle = '#07080b'; g.fillRect(0, 0, MAP_W, MAP_H);
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
-      const v = G.grid[y][x], px = x * T, py = y * T;
-      if (v === 1) {
-        g.fillStyle = '#17181f'; g.fillRect(px, py, T, T);
-        const below = y + 1 < ROWS ? G.grid[y + 1][x] : 1;
-        if (below !== 1) { g.fillStyle = '#0e0f13'; g.fillRect(px, py + T - 14, T, 14); g.fillStyle = '#23252e'; g.fillRect(px, py + T - 15, T, 1); }
-      } else if (v === 4) {
-        g.fillStyle = '#0a0a0c'; g.fillRect(px, py, T, T);
-      } else if (v === 0 || v === 3) {
-        g.fillStyle = (x + y) % 2 ? '#1a1f1d' : '#161a19'; g.fillRect(px, py, T, T);
-        g.strokeStyle = 'rgba(0,0,0,0.35)'; g.strokeRect(px + 0.5, py + 0.5, T - 1, T - 1);
-      } else if (v === 2) {
-        g.fillStyle = '#261b14'; g.fillRect(px, py, T, T);
-        g.fillStyle = '#1c140e';
-        for (let k = 1; k < 4; k++) g.fillRect(px, py + k * 10, T, 1);
-        g.fillRect(px + ((x * 7 + y * 3) % 4) * 10, py, 1, T);
+      const t = v(x, y), px = x * T, py = y * T, n = noise(x, y);
+      if (t === 0 || t === 3) {
+        // pasillo: losas de piedra gastada, 2x2 por casilla
+        g.fillStyle = '#1b2023'; g.fillRect(px, py, T, T);
+        for (let k = 0; k < 4; k++) {
+          const sx = px + (k % 2) * 20, sy = py + Math.floor(k / 2) * 20, m = noise(x * 2 + (k % 2), y * 2 + (k >> 1));
+          g.fillStyle = `rgb(${52 + m * 12},${60 + m * 12},${64 + m * 10})`; g.fillRect(sx + 1, sy + 1, 18, 18);
+          g.fillStyle = 'rgba(255,255,255,0.06)'; g.fillRect(sx + 1, sy + 1, 18, 2);
+          if (m > 0.8) { g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 1; g.beginPath(); g.moveTo(sx + 4, sy + 6); g.lineTo(sx + 10, sy + 11); g.lineTo(sx + 9, sy + 16); g.stroke(); }
+        }
+      } else if (t === 2) {
+        // cuarto: baldosas grandes con junta y bisel; cada cuarto tiene su tono
+        const r = G.rooms[G.roomOf[y * COLS + x]], base = ROOM_FLOORS[r.idx % ROOM_FLOORS.length];
+        g.fillStyle = '#0c1216'; g.fillRect(px, py, T, T);
+        g.fillStyle = shade(base, (n - 0.5) * 0.12); g.fillRect(px + 2, py + 2, T - 4, T - 4);
+        g.fillStyle = 'rgba(255,255,255,0.10)'; g.fillRect(px + 2, py + 2, T - 4, 3); g.fillRect(px + 2, py + 2, 3, T - 4);
+        g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(px + 2, py + T - 5, T - 4, 3); g.fillRect(px + T - 5, py + 2, 3, T - 4);
+      } else if (t === 4) {
+        g.fillStyle = '#050506'; g.fillRect(px, py, T, T);
+      } else {
+        // muro grueso: cara superior oscura con ladrillos tenues
+        g.fillStyle = '#15171d'; g.fillRect(px, py, T, T);
+        g.save(); g.beginPath(); g.rect(px, py, T, T); g.clip(); g.fillStyle = '#1b1e26';
+        for (let row = 0; row < 4; row++) for (let col = 0; col < 3; col++) g.fillRect(px + col * 20 + (row % 2) * 10 - 9, py + row * 10 + 1, 18, 8);
+        g.restore();
       }
     }
-    // manchas y suciedad
-    for (let i = 0; i < 26 * ROOMS_PER_SIDE / 4; i++) {
-      const x = rand(60, MAP_W - 60), y = rand(290, 430);
-      g.fillStyle = Math.random() < 0.3 ? 'rgba(90,10,10,0.35)' : 'rgba(0,0,0,0.3)';
-      g.beginPath(); g.ellipse(x, y, rand(4, 22), rand(3, 10), rand(0, 3), 0, TAU); g.fill();
+    // bordes y relieve de los muros (después de todo, para que no los tape el piso vecino)
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      if (v(x, y) !== 1) continue;
+      const px = x * T, py = y * T;
+      g.fillStyle = '#2c303b';
+      if (v(x, y - 1) !== 1) g.fillRect(px, py, T, 3);
+      if (v(x - 1, y) !== 1) g.fillRect(px, py, 3, T);
+      if (v(x + 1, y) !== 1) g.fillRect(px + T - 3, py, 3, T);
+      if (v(x, y + 1) !== 1) {
+        // cara frontal del muro, que se ve desde arriba
+        g.fillStyle = '#0d0e12'; g.fillRect(px, py + T - 12, T, 12);
+        g.fillStyle = '#20232c'; g.fillRect(px, py + T - 13, T, 1);
+        g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(px, py + T - 7, T, 1);
+      }
     }
-    // rastro de arrastre
-    g.strokeStyle = 'rgba(70,8,8,0.35)'; g.lineWidth = 5; g.beginPath(); g.moveTo(30, 350);
-    for (let x = 30; x < 420; x += 30) g.lineTo(x, 350 + Math.sin(x * 0.03) * 12);
+    // sombra de los muros sobre el piso
+    for (let y = 1; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+      if (v(x, y) === 1 || v(x, y - 1) !== 1) continue;
+      const gr = g.createLinearGradient(0, y * T, 0, y * T + 14);
+      gr.addColorStop(0, 'rgba(0,0,0,0.45)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.fillRect(x * T, y * T, T, 14);
+    }
+    // manchas y suciedad en los pasillos
+    const hallTiles = [];
+    for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (v(x, y) === 0) hallTiles.push([x, y]);
+    for (let i = 0; i < 70; i++) {
+      const [tx, ty] = pick(hallTiles), x = tx * T + rand(4, T - 4), y = ty * T + rand(4, T - 4);
+      g.fillStyle = Math.random() < 0.3 ? 'rgba(90,10,10,0.35)' : 'rgba(0,0,0,0.3)';
+      g.beginPath(); g.ellipse(x, y, rand(4, 20), rand(3, 9), rand(0, 3), 0, TAU); g.fill();
+    }
+    // rastro de arrastre que sale de las escaleras
+    g.strokeStyle = 'rgba(70,8,8,0.35)'; g.lineWidth = 5; g.beginPath(); g.moveTo(LAIR.x + 20, LAIR.y - 10);
+    for (let x = LAIR.x + 20; x < LAIR.x + 400; x += 30) g.lineTo(x, LAIR.y - 10 + Math.sin(x * 0.03) * 12);
     g.stroke();
     // escaleras (guarida)
-    const grd = g.createLinearGradient(0, 0, 70, 0);
+    const sx = STAIRS[0] * T, sy = STAIRS[1] * T, sh = (STAIRS[3] - STAIRS[1] + 1) * T;
+    const grd = g.createLinearGradient(sx, 0, sx + 90, 0);
     grd.addColorStop(0, '#000'); grd.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = grd; g.fillRect(0, 7 * T, 80, 4 * T);
+    g.fillStyle = grd; g.fillRect(sx, sy, 90, sh);
     g.strokeStyle = 'rgba(60,60,70,0.4)'; g.lineWidth = 1;
-    for (let k = 0; k < 5; k++) { g.beginPath(); g.moveTo(6 + k * 7, 7 * T + 6); g.lineTo(6 + k * 7, 11 * T - 6); g.stroke(); }
-    // placas de los cuartos
+    for (let k = 0; k < 5; k++) { g.beginPath(); g.moveTo(sx + 6 + k * 7, sy + 6); g.lineTo(sx + 6 + k * 7, sy + sh - 6); g.stroke(); }
+    // placas de los cuartos, en el muro junto a la puerta, del lado del pasillo
     g.font = 'bold 11px "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
     for (const r of G.rooms) {
-      const px = (r.door.tx + 1) * T + 6, py = r.top ? r.door.ty * T + 27 : r.door.ty * T + 2;
+      const d = r.door;
+      let px, py;
+      if (r.dir.y) { px = (d.tx + 1) * T + 6; py = r.dir.y > 0 ? d.ty * T + 24 : d.ty * T + 3; }
+      else { px = d.tx * T + 6; py = (d.ty + 1) * T + 6; }
       g.fillStyle = '#3a3326'; g.fillRect(px, py, 28, 12);
-      g.fillStyle = '#a89a7a'; g.fillText(r.label, px + 14, py + 6.5);
+      g.strokeStyle = '#0d0b08'; g.lineWidth = 1; g.strokeRect(px + 0.5, py + 0.5, 27, 11);
+      g.fillStyle = '#c8b98f'; g.fillText(r.label, px + 14, py + 6.5);
     }
     return c;
+  }
+  // tonos del piso de los cuartos (fríos y apagados) y un ayudante para aclarar u oscurecer un color
+  const ROOM_FLOORS = ['#3c5d6e', '#36605f', '#46546f', '#3f6457', '#57596b', '#3a566a'];
+  function shade(hex, k) {
+    const n = parseInt(hex.slice(1), 16), f = (c) => clamp(Math.round(c + (k > 0 ? (255 - c) * k : c * k)), 0, 255);
+    return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`;
   }
 
   // ---------------------------------------------------------------- render: arte chibi (todo dibujado por código)
@@ -1529,22 +1736,30 @@
   }
 
   // El espectro: vestido largo, brazos que cuelgan y un solo ojo rojo. Pies en (x, y).
-  function drawSpectre(g, x, y, s, t, flash) {
+  // Cada espectro de la noche tiene su tono: el primero pálido de ojo rojo, el segundo verdoso de ojo ámbar,
+  // el tercero oscuro de ojo violeta.
+  const SPECTRE_TINTS = [
+    { top: '#d9dce2', bot: '#6d7280', arm: '#c9ccd4', head: '#e4e1da', aura: 'rgba(120,10,20,0.35)', aura0: 'rgba(120,10,20,0)', eye: '#ff3030' },
+    { top: '#c3d6c9', bot: '#3d5a4e', arm: '#b0c7b8', head: '#d8e2d6', aura: 'rgba(20,100,70,0.35)', aura0: 'rgba(20,100,70,0)', eye: '#ffb020' },
+    { top: '#6b6672', bot: '#1d1a24', arm: '#59545f', head: '#b9b3bd', aura: 'rgba(90,0,140,0.4)', aura0: 'rgba(90,0,140,0)', eye: '#c060ff' },
+  ];
+  function drawSpectre(g, x, y, s, t, flash, v = 0) {
+    const K = SPECTRE_TINTS[v % SPECTRE_TINTS.length];
     g.save(); g.translate(x, y); g.scale(s, s);
     const au = g.createRadialGradient(0, -70, 10, 0, -70, 110);
-    au.addColorStop(0, flash > 0 ? 'rgba(255,40,40,0.5)' : 'rgba(120,10,20,0.35)'); au.addColorStop(1, 'rgba(120,10,20,0)');
+    au.addColorStop(0, flash > 0 ? 'rgba(255,40,40,0.5)' : K.aura); au.addColorStop(1, K.aura0);
     g.fillStyle = au; g.beginPath(); g.arc(0, -70, 110, 0, TAU); g.fill();
     // vestido con el borde ondulando
     g.beginPath(); g.moveTo(-16, -110); g.quadraticCurveTo(-30, -40, -34, 0);
     for (let i = 0; i <= 8; i++) g.lineTo(-34 + i * 8.5, 6 + Math.sin(t * 6 + i * 1.4) * 5 + (i % 2) * 8);
     g.quadraticCurveTo(30, -40, 16, -110); g.closePath();
     const dg = g.createLinearGradient(0, -110, 0, 10);
-    dg.addColorStop(0, flash > 0 ? '#ffb0b0' : '#d9dce2'); dg.addColorStop(1, flash > 0 ? '#8a3030' : '#6d7280');
+    dg.addColorStop(0, flash > 0 ? '#ffb0b0' : K.top); dg.addColorStop(1, flash > 0 ? '#8a3030' : K.bot);
     fillStroke(g, dg);
     g.strokeStyle = 'rgba(90,10,10,0.6)'; g.lineWidth = 2; g.beginPath(); g.moveTo(-6, -80); g.lineTo(-10, -40); g.lineTo(-4, -10); g.stroke();
     // brazos largos: contorno y luego relleno
     g.lineCap = 'round';
-    for (const [col, lw] of [[OUT, 9], ['#c9ccd4', 5]]) {
+    for (const [col, lw] of [[OUT, 9], [K.arm, 5]]) {
       g.strokeStyle = col; g.lineWidth = lw;
       g.beginPath(); g.moveTo(-16, -100); g.quadraticCurveTo(-40, -60, -36 + Math.sin(t * 3) * 4, -20); g.stroke();
       g.beginPath(); g.moveTo(16, -100); g.quadraticCurveTo(42, -60, 38 + Math.cos(t * 3) * 4, -22); g.stroke();
@@ -1553,13 +1768,13 @@
     for (const sx of [-36, 38]) for (let k = -1; k <= 1; k++) { g.beginPath(); g.moveTo(sx + Math.sin(t * 3) * 4, -20); g.lineTo(sx + k * 5, -8); g.stroke(); }
     g.lineCap = 'butt';
     // cabeza y pelo largo que tapa la mitad de la cara
-    g.beginPath(); g.ellipse(0, -128, 18, 21, 0, 0, TAU); fillStroke(g, '#e4e1da');
+    g.beginPath(); g.ellipse(0, -128, 18, 21, 0, 0, TAU); fillStroke(g, K.head);
     g.fillStyle = '#060608'; g.beginPath();
     g.moveTo(-22, -120); g.quadraticCurveTo(-24, -156, 0, -154); g.quadraticCurveTo(24, -156, 22, -120);
     g.lineTo(26, -50 + Math.sin(t * 4) * 3); g.lineTo(12, -60); g.lineTo(9, -128); g.lineTo(2, -136); g.lineTo(-4, -120); g.lineTo(-8, -60);
     g.lineTo(-24, -52 + Math.cos(t * 4) * 3); g.closePath(); g.fill();
     g.fillStyle = '#000'; g.beginPath(); g.ellipse(4.5, -128, 3.5, 4.5, 0, 0, TAU); g.fill();
-    g.fillStyle = '#ff2a2a'; g.shadowColor = '#ff0000'; g.shadowBlur = 10; g.beginPath(); g.arc(4.5, -127, 1.6, 0, TAU); g.fill(); g.shadowBlur = 0;
+    g.fillStyle = K.eye; g.shadowColor = K.eye; g.shadowBlur = 10; g.beginPath(); g.arc(4.5, -127, 1.6, 0, TAU); g.fill(); g.shadowBlur = 0;
     g.fillStyle = '#1a0000'; g.beginPath(); g.ellipse(3, -113, 3, 5, 0, 0, TAU); g.fill();
     g.restore();
   }
@@ -1692,9 +1907,9 @@
   };
 
   function drawItem(it) {
-    const cx = it.tx * T + T / 2, cy = it.ty * T + T / 2, g = ctx, gh = G.ghost;
+    const cx = it.tx * T + T / 2, cy = it.ty * T + T / 2, g = ctx, { gh, d } = nearestGhost(cx, cy);
     const st = { pulse: it.pulse, rearm: it.rearm, aim: null };
-    if ((it.k === 'grapas' || it.k === 'sal') && ghostActive(gh) && dist(cx, cy, gh.x, gh.y) <= ITEMS[it.k].range) st.aim = Math.atan2(gh.y - cy, gh.x - cx);
+    if ((it.k === 'grapas' || it.k === 'sal') && gh && d <= ITEMS[it.k].range) st.aim = Math.atan2(gh.y - cy, gh.x - cx);
     g.save(); g.translate(cx, cy - 2); g.scale(ITEM_SCALE, ITEM_SCALE);
     ITEM_ART[it.k](g, 0, 0, clock + it.tx * 0.7, st);
     g.restore();
@@ -1732,10 +1947,13 @@
       mx = clamp(mx, 8, W - MW * s - 8);
       my = clamp((a1.y + a2.y) / 2 - (MH * s) / 2, HUD_H + 6, Math.max(HUD_H + 6, H - MH * s - 150));
     } else {
-      const a = toScreen((r.x0 + 3) * T, r.top ? (r.y1 + 1) * T : r.y0 * T);
+      // sobre el pasillo, frente a la puerta (la puerta puede mirar a cualquier lado)
+      const a = toScreen(r.front.x, r.front.y), dx = r.dir.x, dy = r.dir.y;
       const bottom = touchMode ? 300 : 40;
-      mx = clamp(a.x - (MW * s) / 2, 8, W - MW * s - 8);
-      my = clamp(r.top ? a.y + 8 : a.y - MH * s - 8, HUD_H + 6, Math.max(HUD_H + 6, H - MH * s - bottom));
+      mx = dx > 0 ? a.x + 8 : dx < 0 ? a.x - 8 - MW * s : a.x - (MW * s) / 2;
+      my = dy > 0 ? a.y + 8 : dy < 0 ? a.y - MH * s - 8 : a.y - (MH * s) / 2;
+      mx = clamp(mx, 8, W - MW * s - 8);
+      my = clamp(my, HUD_H + 6, Math.max(HUD_H + 6, H - MH * s - bottom));
     }
     return { mx, my, MW: MW * s, MH: MH * s, s, RH: RH * s, tw: tw * s, rows, w: MW, h: MH, rh: RH, twu: tw };
   }
@@ -1775,7 +1993,9 @@
   }
 
   function drawDoor(r) {
-    const d = r.door, px = d.tx * T, py = d.ty * T, g = ctx;
+    // se dibuja en el marco local de la puerta: el cuarto queda "arriba" (-y) y el pasillo "abajo"
+    const d = r.door, px = -T / 2, py = -T / 2, g = ctx;
+    g.save(); g.translate(r.doorPt.x, r.doorPt.y); g.rotate(Math.atan2(-r.dir.x, r.dir.y));
     const sx = d.shake > 0 ? rand(-3, 3) : 0;
     const col = DOOR_COLORS[d.level - 1];
     if (d.broken) {
@@ -1784,12 +2004,12 @@
         g.strokeStyle = c; g.lineWidth = lw;
         for (let i = 0; i < 4; i++) { g.beginPath(); g.moveTo(px + 4 + i * 9, py + 12 + (i % 2) * 14); g.lineTo(px + 8 + i * 9, py + 20 + (i % 2) * 6); g.stroke(); }
       }
-      g.lineCap = 'butt';
+      g.lineCap = 'butt'; g.restore();
       return;
     }
     if (!d.closed) {
-      if (r.top) rr(g, px + 1, py - 30, 7, 34, 2); else rr(g, px + 1, py + T - 4, 7, 34, 2);
-      fillStroke(g, col, 1.5);
+      rr(g, px + 1, py - 30, 7, 34, 2); // la hoja abierta, hacia adentro
+      fillStroke(g, col, 1.5); g.restore();
       return;
     }
     rr(g, px + 1 + sx, py + 8, T - 2, T - 16, 3); fillStroke(g, col, 2);
@@ -1803,6 +2023,7 @@
     if (ratio < 0.66) { g.beginPath(); g.moveTo(px + 10 + sx, py + 9); g.lineTo(px + 16 + sx, py + 18); g.lineTo(px + 12 + sx, py + 30); g.stroke(); }
     if (ratio < 0.33) { g.beginPath(); g.moveTo(px + 30 + sx, py + 9); g.lineTo(px + 24 + sx, py + 20); g.lineTo(px + 30 + sx, py + 31); g.moveTo(px + 24 + sx, py + 20); g.lineTo(px + 18 + sx, py + 22); g.stroke(); }
     if (d.flash > 0) { g.fillStyle = `rgba(255,255,255,${d.flash * 2})`; g.fillRect(px + sx, py + 8, T, T - 16); }
+    g.restore();
   }
 
   function drawPlayer(p) {
@@ -1815,18 +2036,20 @@
     });
   }
 
-  function drawGhost(x, y, a, t, flash, scale = 1) {
+  function drawGhost(x, y, a, t, flash, scale = 1, v = 0) {
     if (a <= 0.01) return;
     ctx.save(); ctx.globalAlpha = a;
-    drawSpectre(ctx, x, y + (GHOST_DROP + ghostFloat(t)) * scale, GHOST_SCALE * scale, t, flash);
+    drawSpectre(ctx, x, y + (GHOST_DROP + ghostFloat(t)) * scale, GHOST_SCALE * scale, t, flash, v);
     ctx.restore();
   }
 
   // ---------------------------------------------------------------- render: oscuridad
-  const CORR = { x: 0, y: 7 * T, w: (COLS - 1) * T, h: 4 * T };
-  const roomRectPx = (r) => ({ x: r.x0 * T, y: r.y0 * T, w: (r.x1 - r.x0 + 1) * T, h: (r.y1 - r.y0 + 1) * T });
   const doorRectPx = (r) => ({ x: r.door.tx * T, y: r.door.ty * T, w: T, h: T });
   const doorOpen = (r) => !r.door.closed || r.door.broken;
+  const roomCenter = (r) => (r.center ||= {
+    x: (r.cells.reduce((s, c) => s + c.tx, 0) / r.cells.length + 0.5) * T,
+    y: (r.cells.reduce((s, c) => s + c.ty, 0) / r.cells.length + 0.5) * T,
+  });
 
   function light(x, y, radius, intensity, clipRects) {
     if (radius <= 1) return;
@@ -1840,15 +2063,16 @@
     dctx.restore();
   }
 
+  // Hasta dónde llega una luz: el cuarto (y el pasillo si la puerta está abierta) o el pasillo (y los cuartos abiertos).
   function regionFor(roomIdx) {
     if (roomIdx >= 0) {
       const r = G.rooms[roomIdx];
-      const rects = [roomRectPx(r), doorRectPx(r)];
-      if (doorOpen(r)) rects.push(CORR);
+      const rects = [...r.rects, doorRectPx(r)];
+      if (doorOpen(r)) rects.push(...HALL_PX);
       return rects;
     }
-    const rects = [CORR];
-    for (const r of G.rooms) { rects.push(doorRectPx(r)); if (doorOpen(r)) rects.push(roomRectPx(r)); }
+    const rects = [...HALL_PX];
+    for (const r of G.rooms) { rects.push(doorRectPx(r)); if (doorOpen(r)) rects.push(...r.rects); }
     return rects;
   }
 
@@ -1856,20 +2080,25 @@
     const night = G.phase === 'night';
     dctx.globalCompositeOperation = 'source-over';
     dctx.clearRect(0, 0, MAP_W, MAP_H);
-    dctx.fillStyle = `rgba(2,2,6,${night ? 0.965 : 0.62})`;
+    dctx.fillStyle = `rgba(2,2,6,${night ? 0.9 : 0.42})`;
     dctx.fillRect(0, 0, MAP_W, MAP_H);
     dctx.globalCompositeOperation = 'destination-out';
     const lm = G.lightMul;
-    if (!night) for (const r of G.rooms) light((r.x0 + 3) * T, (r.y0 + 2.5) * T, 180, 0.6, [roomRectPx(r)]);
-    for (const l of G.lamps) if (l.on) light(l.x, l.y, (night ? 125 : 170) * lm, night ? 0.6 : 0.8, [CORR]);
+    for (const r of G.rooms) {
+      // de día todos los cuartos tienen luz; de noche, una luz tenue en los ocupados (la lámpara del velador)
+      const c = roomCenter(r), size = Math.max(r.x1 - r.x0, r.y1 - r.y0) + 1;
+      if (!night) light(c.x, c.y, size * T * 0.75 + 60, 0.6, r.rects);
+      else if (roomHasAlive(r)) light(c.x, c.y, (size * T * 0.6 + 50) * (0.4 + 0.6 * lm), 0.4, r.rects);
+    }
+    for (const l of G.lamps) if (l.on) light(l.x, l.y, (night ? 180 : 200) * lm, night ? 0.72 : 0.85, HALL_PX);
     for (const p of G.players) {
       if (!p.alive) continue;
       const fl = 1 + Math.sin(clock * 13 + p.id) * 0.02 + Math.sin(clock * 3.1) * 0.03;
-      light(p.x, p.y, (p.bot ? 105 : 175) * fl * (0.35 + 0.65 * lm), p.bot ? 0.7 : 1, regionFor(p.room)); // los bots alumbran menos
+      light(p.x, p.y, (p.bot ? 140 : 230) * fl * (0.35 + 0.65 * lm), p.bot ? 0.75 : 1, regionFor(p.room)); // los bots alumbran menos
     }
     for (const r of G.rooms) for (const it of r.items) {
-      const glow = it.k === 'velas' ? 80 : it.k === 'consola' || it.k === 'tesla' ? 55 : 38;
-      light(it.tx * T + T / 2, it.ty * T + T / 2, glow + it.pulse * 120, 0.55, [roomRectPx(r)]);
+      const glow = it.k === 'velas' ? 90 : it.k === 'consola' || it.k === 'tesla' ? 60 : 42;
+      light(it.tx * T + T / 2, it.ty * T + T / 2, glow + it.pulse * 120, 0.6, r.rects);
     }
     for (const s of G.shots) light(s.x, s.y, 45, 0.7);
     for (const b of G.bolts) { light(b.x1, b.y1, 70, 0.8); light(b.x2, b.y2, 90, 0.8); }
@@ -1910,7 +2139,6 @@
 
   // ---------------------------------------------------------------- render: partida
   function renderGame() {
-    const gh = G.ghost;
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
     ctx.save();
     if (G.shake > 0) ctx.translate(rand(-G.shake, G.shake), rand(-G.shake, G.shake));
@@ -1926,12 +2154,14 @@
     ctx.globalAlpha = 1;
     for (const p of [...G.players].sort((a, b) => a.y - b.y)) drawPlayer(p);
     for (const s of G.shots) { ctx.beginPath(); ctx.arc(s.x, s.y, s.size, 0, TAU); fillStroke(ctx, s.color, 1); }
-    drawGhost(gh.x, gh.y, gh.alpha, gh.t, gh.flash);
-    // aturdido por el espejo: destellos girando sobre la cabeza
-    if (gh.stun > 0 && gh.alpha > 0.3) {
-      const e = ghostEye(gh.x, gh.y, gh.t);
-      ctx.fillStyle = '#dff4ff';
-      for (let i = 0; i < 3; i++) { const a = clock * 6 + (i * TAU) / 3; ctx.fillRect(e.x + Math.cos(a) * 12 - 1.5, e.y - 14 + Math.sin(a) * 4 - 1.5, 3, 3); }
+    for (const gh of G.ghosts) {
+      drawGhost(gh.x, gh.y, gh.alpha, gh.t, gh.flash, 1, gh.i);
+      // aturdido por el espejo: destellos girando sobre la cabeza
+      if (gh.stun > 0 && gh.alpha > 0.3) {
+        const e = ghostEye(gh.x, gh.y, gh.t);
+        ctx.fillStyle = '#dff4ff';
+        for (let i = 0; i < 3; i++) { const a = clock * 6 + (i * TAU) / 3; ctx.fillRect(e.x + Math.cos(a) * 12 - 1.5, e.y - 14 + Math.sin(a) * 4 - 1.5, 3, 3); }
+      }
     }
     // rayos de la bobina
     ctx.save(); ctx.lineCap = 'round';
@@ -1952,16 +2182,14 @@
     }
     renderDarkness();
 
-    // el ojo del espectro: se ve en la oscuridad si está cerca
-    if (gh.alpha > 0.3) {
-      const near = G.humans.some((p) => p.alive && dist(p.x, p.y, gh.x, gh.y) < 340);
-      if (near) {
-        const e = ghostEye(gh.x, gh.y, gh.t);
-        ctx.save(); ctx.globalAlpha = gh.alpha * (0.6 + 0.3 * Math.sin(clock * 6));
-        ctx.shadowColor = '#ff2020'; ctx.shadowBlur = 12; ctx.fillStyle = '#ff3030';
-        ctx.beginPath(); ctx.arc(e.x, e.y, 1.9, 0, TAU); ctx.fill();
-        ctx.restore();
-      }
+    // el ojo de cada espectro: se ve en la oscuridad si está cerca
+    for (const gh of G.ghosts) {
+      if (gh.alpha <= 0.3 || !G.humans.some((p) => p.alive && dist(p.x, p.y, gh.x, gh.y) < 340)) continue;
+      const e = ghostEye(gh.x, gh.y, gh.t), col = SPECTRE_TINTS[gh.i % SPECTRE_TINTS.length].eye;
+      ctx.save(); ctx.globalAlpha = gh.alpha * (0.6 + 0.3 * Math.sin(clock * 6 + gh.i));
+      ctx.shadowColor = col; ctx.shadowBlur = 12; ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(e.x, e.y, 1.9, 0, TAU); ctx.fill();
+      ctx.restore();
     }
     if (G.shadow) {
       ctx.fillStyle = 'rgba(230,230,230,0.7)';
@@ -1971,12 +2199,14 @@
     // barras de vida de puertas ocupadas o bajo ataque
     for (const r of G.rooms) {
       const d = r.door;
-      if (!(roomHasAlive(r) || (gh.targetRoom === r.idx && gh.state === 'attack'))) continue;
-      const bx = d.tx * T - 4, by = r.top ? d.ty * T - 4 : d.ty * T + T - 2, ratio = d.hp / d.maxHp;
+      const hit = G.ghosts.some((gh) => gh.targetRoom === r.idx && gh.state === 'attack');
+      if (!(roomHasAlive(r) || hit)) continue;
+      // del lado del cuarto, pegada a la puerta
+      const bx = r.doorPt.x - T / 2 - 4 - r.dir.x * (T / 2 + 4), by = r.doorPt.y - 3 - r.dir.y * (T / 2 + 1), ratio = d.hp / d.maxHp;
       ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(bx, by, T + 8, 6);
       ctx.fillStyle = ratio > 0.6 ? '#5fd35f' : ratio > 0.3 ? '#e6c040' : '#e04040';
       ctx.fillRect(bx + 1, by + 1, (T + 6) * ratio, 4);
-      if (gh.state === 'attack' && gh.targetRoom === r.idx && Math.sin(clock * 12) > 0) text('!', d.tx * T + T + 14, d.ty * T + T / 2, 22, '#ff4040');
+      if (hit && Math.sin(clock * 12) > 0) text('!', r.doorPt.x + r.dir.x * 30 + (r.dir.x ? 0 : T / 2 + 14), r.doorPt.y + r.dir.y * 26, 22, '#ff4040');
     }
 
     ctx.restore();
@@ -2049,6 +2279,17 @@
     const pr = pauseRect();
     rr(g, pr.x, pr.y, pr.w, pr.h, 8); g.fillStyle = 'rgba(0,0,0,0.55)'; g.fill(); g.strokeStyle = 'rgba(200,215,230,0.35)'; g.lineWidth = 2; g.stroke();
     g.fillStyle = '#e8d9a8'; g.fillRect(pr.x + 17, pr.y + 14, 6, 22); g.fillRect(pr.x + 28, pr.y + 14, 6, 22);
+    // pantalla completa: cuatro esquinas (hacia afuera para entrar, hacia adentro para salir)
+    if (canFullscreen()) {
+      const fr = fsRect(), on = isFullscreen(), cx = fr.x + fr.w / 2, cy = fr.y + fr.h / 2;
+      rr(g, fr.x, fr.y, fr.w, fr.h, 8); g.fillStyle = 'rgba(0,0,0,0.55)'; g.fill(); g.strokeStyle = 'rgba(200,215,230,0.35)'; g.lineWidth = 2; g.stroke();
+      g.strokeStyle = '#e8d9a8'; g.lineWidth = 3; g.lineCap = 'square';
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const ox = cx + sx * 12, oy = cy + sy * 12, k = on ? 1 : -1; // esquina y sentido de los brazos
+        g.beginPath(); g.moveTo(ox + k * sx * 7, oy); g.lineTo(ox, oy); g.lineTo(ox, oy + k * sy * 7); g.stroke();
+      }
+      g.lineCap = 'butt';
+    }
     g.restore();
   }
 
@@ -2071,21 +2312,22 @@
   }
 
   function renderHUD() {
-    const gh = G.ghost;
     // horizontal: una línea (jugadores a los lados, hora al centro). Vertical: hora arriba y jugadores debajo.
     ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, HUD_H);
-    if (G.phase === 'prep') text(`Luces fuera en ${Math.ceil(G.prepT)}`, W / 2, 17, 18, '#e8d9a8');
+    if (G.phase === 'prep') text(`Noche ${G.night} · Luces fuera en ${Math.ceil(G.prepT)}`, W / 2, 17, 18, '#e8d9a8');
     else {
       const h = Math.min(G.hour, NIGHT_HOURS - 1);
       const mm = String(Math.floor(((G.nightT % HOUR_LEN) / HOUR_LEN) * 60)).padStart(2, '0');
       text(`${h === 0 ? 12 : h}:${mm} AM`, W / 2, 17, 20, '#e8d9a8');
-      text(`Espectro Nv${gh.level}`, portrait ? W - 14 : W / 2 + 120, 17, 12, '#d06060', portrait ? 'right' : 'left');
+      const out = G.ghosts.filter((gh) => gh.state !== 'waiting');
+      const gs = out.length > 1 ? 'Espectros ' + out.map((gh) => 'Nv' + gh.level).join(' ') : `Espectro Nv${(out[0] || G.ghosts[0]).level}`;
+      text(`Noche ${G.night} · ${gs}`, portrait ? W - 14 : W / 2 + 120, 17, 12, '#d06060', portrait ? 'right' : 'left');
     }
     const rowY = portrait ? 43 : 17;
     const bots = G.players.filter((p) => p.bot);
     if (bots.length) {
       const alive = bots.filter((p) => p.alive).length;
-      text(`Bots ${alive}/${bots.length}`, portrait ? 14 : W / 2 - 130, 17, 12, alive < bots.length ? '#c98a7a' : '#a8b4a0', portrait ? 'left' : 'right');
+      text(`Bots ${alive}/${bots.length}`, portrait ? 14 : W / 2 - (G.phase === 'prep' ? 200 : 130), 17, 12, alive < bots.length ? '#c98a7a' : '#a8b4a0', portrait ? 'left' : 'right');
     }
     // en línea: tus datos a la izquierda y, a la derecha, cómo van los demás
     const mine = G.humans.filter((p) => p.local), others = G.humans.filter((p) => !p.local);
@@ -2188,7 +2430,7 @@
     ctx.fillStyle = '#040406'; ctx.fillRect(0, 0, W, H);
     // pasillo de fondo
     // vertical: título arriba, botones al medio y el pasillo con el espectro abajo
-    const cy = portrait ? 1060 : 360, titleY = portrait ? 250 : 150, subY = portrait ? 330 : 220, linesY = portrait ? 905 : 568;
+    const cy = portrait ? 1100 : 360, titleY = portrait ? 250 : 150, subY = portrait ? 330 : 220, linesY = portrait ? 985 : 568;
     ctx.fillStyle = '#0d0f10'; ctx.fillRect(0, cy - 60, W, 120);
     for (let i = 0; i < 8; i++) { ctx.fillStyle = '#16100c'; ctx.fillRect(60 + i * 160, cy - 140, 70, 80); ctx.fillStyle = '#0b0807'; ctx.fillRect(60 + i * 160, cy + 60, 70, 80); }
     const gx = W / 2 + Math.sin(clock * 0.3) * (W / 2 - 220);
@@ -2205,6 +2447,9 @@
       if (b.bots) {
         const s = `Otros estudiantes (bots): ${botCount}` + (touchMode || portrait ? '' : '  ·  B');
         text(s, b.x + b.w / 2, b.y + b.h / 2, portrait ? 20 : 18, botCount ? '#c8bca0' : '#8a8070');
+      } else if (b.night) {
+        const s = nightMax > 1 ? `Noche ${nightSel}: ${NIGHTS[nightSel - 1].desc}` + (touchMode || portrait ? '' : '  ·  N') : 'Noche 1 · gana para desbloquear la 2';
+        text(s, b.x + b.w / 2, b.y + b.h / 2, portrait ? 20 : 16, nightSel > 1 ? '#e0a080' : '#8a8070');
       } else text(b.text, b.x + b.w / 2, b.y + b.h / 2, 22, '#e8d9a8');
     }
     const lines = portrait || touchMode ? [
@@ -2231,7 +2476,8 @@
       const gr = ctx.createLinearGradient(0, H, 0, 0);
       gr.addColorStop(0, 'rgba(255,170,80,0.35)'); gr.addColorStop(1, 'rgba(255,170,80,0)');
       ctx.fillStyle = gr; ctx.fillRect(0, 0, W, H);
-      text('AMANECIÓ', W / 2, H / 2 - 100, 80, '#ffd890', 'center', 'Georgia, serif');
+      text('AMANECIÓ', W / 2, H / 2 - 120, 80, '#ffd890', 'center', 'Georgia, serif');
+      text(G.night < NIGHTS.length ? `Noche ${G.night} superada` : '¡Sobreviviste a todas las noches!', W / 2, H / 2 - 62, 24, '#ffb86a');
       const alive = G.humans.filter((p) => p.alive).map((p) => 'J' + p.id).join(' y ');
       text(G.humans.length > 1 ? `Sobrevivió: ${alive}` : 'Sobreviviste a la noche.', W / 2, H / 2 - 20, 24, '#f3e6c0');
       const bots = G.players.filter((p) => p.bot);
@@ -2242,10 +2488,12 @@
     } else {
       text('NADIE DESPERTÓ', W / 2, H / 2 - 100, 76, '#c03030', 'center', 'Georgia, serif');
       const h = Math.min(G.hour, NIGHT_HOURS - 1);
-      text(`Llegaron hasta las ${h === 0 ? 12 : h}:00 AM · Espectro Nv${G.ghost.level}`, W / 2, H / 2 - 20, 22, '#c9bfa8');
+      text(`Noche ${G.night} · Llegaron hasta las ${h === 0 ? 12 : h}:00 AM · Espectro Nv${Math.max(...G.ghosts.map((gh) => gh.level))}`, W / 2, H / 2 - 20, 22, '#c9bfa8');
     }
+    const next = win && G.night < NIGHTS.length;
     const again = G.online && NET.role === 'client' ? 'Esperando al anfitrión...  ·  M: salir de la sala'
-      : touchMode ? 'Toca la pantalla para jugar de nuevo' : 'R: jugar de nuevo      M: menú';
+      : touchMode ? (next ? `Toca para seguir: Noche ${G.night + 1}` : 'Toca la pantalla para jugar de nuevo')
+        : next ? `R: siguiente noche (${G.night + 1})      M: menú` : 'R: jugar de nuevo      M: menú';
     text(again, W / 2, H / 2 + 80, 20, '#e8d9a8');
   }
 
@@ -2341,7 +2589,7 @@
   }
   function hostLobbySend() {
     const ids = [1, ...NET.guests.map((g) => g.id)];
-    for (const g of NET.guests) g.conn.send({ t: 'lobby', code: NET.code, you: g.id, ids, bots: botCount });
+    for (const g of NET.guests) g.conn.send({ t: 'lobby', code: NET.code, you: g.id, ids, bots: botCount, night: nightSel });
     lobbyRender();
   }
   function hostData(conn, m) {
@@ -2368,16 +2616,15 @@
     NET.events = [];
     lobbyShow(false);
     startGame(1, roster);
-    for (const g of NET.guests) g.conn.send({ t: 'start', you: g.id });
+    for (const g of NET.guests) g.conn.send({ t: 'start', you: g.id, night: G.night });
     NET.snapT = 0;
   }
   const r2 = (v) => Math.round(v * 100) / 100;
   function makeSnap() {
-    const gh = G.ghost;
     return {
       t: 's', ph: G.phase, pt: r2(G.prepT), nt: r2(G.nightT), h: G.hour, res: G.result, sh: r2(G.shake), fl: r2(G.flickerT),
-      gh: [Math.round(gh.x), Math.round(gh.y), r2(gh.alpha), gh.state, gh.level, Math.round(gh.hp), gh.maxHp, r2(gh.flash), r2(gh.stun),
-        gh.targetRoom, gh.targetPlayer ? gh.targetPlayer.id : 0, r2(gh.t)],
+      GH: G.ghosts.map((gh) => [Math.round(gh.x), Math.round(gh.y), r2(gh.alpha), gh.state, gh.level, Math.round(gh.hp), gh.maxHp, r2(gh.flash), r2(gh.stun),
+        gh.targetRoom, gh.targetPlayer ? gh.targetPlayer.id : 0, r2(gh.t)]),
       P: G.players.map((p) => [p.id, Math.round(p.x), Math.round(p.y), r2(p.face), r2(p.walk), p.alive ? 1 : 0, p.room, p.onBed ? 1 : 0,
         Math.floor(p.coins), Math.floor(p.energy), p.moving ? 1 : 0,
         p.menu ? [p.menu.room, p.menu.tx, p.menu.ty, p.menu.cat, p.menu.sel] : 0,
@@ -2433,13 +2680,13 @@
     if (m.t === 'full') { netClose(m.started ? 'La partida ya empezó. Espera a la siguiente.' : 'La sala está llena.'); return; }
     if (m.t === 'bye') { const inGame = state !== 'lobby'; netClose('El anfitrión cerró la sala.'); if (inGame) { state = 'lobby'; SFX.drone(0); lobbyShow(true); } return; }
     if (m.t === 'lobby') { NET.myId = m.you; NET.lobby = m; lobbyRender(); return; }
-    if (m.t === 'start') { NET.myId = m.you; clientStart(); return; }
+    if (m.t === 'start') { NET.myId = m.you; clientStart(m.night); return; }
     if (m.t === 's' && G && G.online) applySnap(m);
   }
-  function clientStart() {
+  function clientStart(night) {
     SFX.init(); SFX.startDrone(); SFX.drone(0.035);
     lobbyShow(false);
-    G = newWorld(); G.online = true;
+    G = newWorld(clamp(night || 1, 1, NIGHTS.length)); G.online = true;
     NET.lastSent = null;
     enterWorld();
   }
@@ -2458,10 +2705,15 @@
     G.phase = s.ph; G.prepT = s.pt; G.nightT = s.nt; G.hour = s.h;
     if (s.res) G.result = s.res;
     G.shake = Math.max(G.shake, s.sh); G.flickerT = Math.max(G.flickerT, s.fl);
-    const gh = G.ghost, a = s.gh;
-    gh.nx = a[0]; gh.ny = a[1]; if (first || dist(gh.x, gh.y, a[0], a[1]) > 200) { gh.x = a[0]; gh.y = a[1]; }
-    [gh.alpha, gh.state, gh.level, gh.hp, gh.maxHp, gh.flash, gh.stun, gh.targetRoom] = a.slice(2, 10);
-    gh.t = a[11];
+    // espectros (en la foto van todos los de la noche, también los que aún no llegan)
+    while (G.ghosts.length < s.GH.length) G.ghosts.push(makeGhost(G.ghosts.length, G.night));
+    G.ghosts.length = s.GH.length;
+    s.GH.forEach((a, i) => {
+      const gh = G.ghosts[i];
+      gh.nx = a[0]; gh.ny = a[1]; if (first || dist(gh.x, gh.y, a[0], a[1]) > 200) { gh.x = a[0]; gh.y = a[1]; }
+      [gh.alpha, gh.state, gh.level, gh.hp, gh.maxHp, gh.flash, gh.stun, gh.targetRoom] = a.slice(2, 10);
+      gh.t = a[11]; gh.tp = a[10];
+    });
     let rosterChanged = false;
     for (const q of s.P) {
       const p = clientPlayer(q);
@@ -2475,7 +2727,7 @@
       p.color = q[16];
     }
     if (rosterChanged || G.humans.length + G.players.filter((p) => p.bot).length !== G.players.length) G.humans = G.players.filter((p) => !p.bot);
-    gh.targetPlayer = G.players.find((p) => p.id === a[10]) || null;
+    for (const gh of G.ghosts) gh.targetPlayer = G.players.find((p) => p.id === gh.tp) || null;
     s.R.forEach((q, i) => {
       const r = G.rooms[i], d = r.door;
       d.level = q[0]; d.hp = q[1]; d.maxHp = q[2]; d.closed = !!q[3]; d.broken = !!q[4]; d.shake = Math.max(d.shake, q[5]); d.flash = q[6];
@@ -2507,8 +2759,7 @@
     }
     const k = Math.min(1, dt * 14);
     for (const p of G.players) if (p.nx != null) { p.x += (p.nx - p.x) * k; p.y += (p.ny - p.y) * k; }
-    const gh = G.ghost;
-    if (gh.nx != null) { gh.x += (gh.nx - gh.x) * k; gh.y += (gh.ny - gh.y) * k; }
+    for (const gh of G.ghosts) if (gh.nx != null) { gh.x += (gh.nx - gh.x) * k; gh.y += (gh.ny - gh.y) * k; }
     for (const r of G.rooms) { r.door.shake = Math.max(0, r.door.shake - dt); for (const it of r.items) it.pulse = Math.max(0, it.pulse - dt); }
   }
 
@@ -2547,6 +2798,7 @@
       else if (act === 'join') clientJoin(lobbyEl.querySelector('input').value);
       else if (act === 'start') hostStart();
       else if (act === 'bots') { cycleBots(); if (NET.role === 'host') hostLobbySend(); }
+      else if (act === 'night') { cycleNight(); if (NET.role === 'host') hostLobbySend(); }
       else if (act === 'copy') shareLink();
       else if (act === 'leave') { netClose(); NET.status = ''; lobbyRender(); }
       else if (act === 'back') { netClose(); NET.status = ''; lobbyShow(false); state = 'menu'; }
@@ -2580,12 +2832,13 @@
       h += `<div class="who">${tag(1, true)}${NET.guests.map((g) => tag(g.id)).join('')}</div>`;
       h += `<p class="small">Hasta ${MAX_HUMANS} personas. Los cuartos libres los ocupan bots.</p>`;
       h += `<button data-a="bots">Bots: ${botCount}</button>`;
+      h += `<button data-a="night">Noche ${nightSel}: ${NIGHTS[nightSel - 1].desc}</button>`;
       h += `<button data-a="start" ${ready ? '' : 'disabled'}>Empezar (${1 + NET.guests.length} ${NET.guests.length ? 'personas' : 'persona'})</button>`;
       h += '<button data-a="leave">Cerrar sala</button>';
     } else if (NET.role === 'client' && NET.myId) {
       const L = NET.lobby || { ids: [], bots: 0 };
       h += `<p>Estás en la sala <b>${esc(NET.code)}</b>.</p><div class="who">${L.ids.map((id) => tag(id, id === NET.myId)).join('')}</div>`;
-      h += `<p>Bots: ${L.bots}. Esperando a que el anfitrión (J1) empiece...</p>`;
+      h += `<p>Noche ${L.night || 1} · Bots: ${L.bots}. Esperando a que el anfitrión (J1) empiece...</p>`;
       h += '<button data-a="leave">Salir de la sala</button>';
     } else if (NET.role === 'client') {
       h += '<p>Conectando...</p><button data-a="leave">Cancelar</button>';
@@ -2602,11 +2855,13 @@
 
   // ---------------------------------------------------------------- teclas globales
   function onKey(code) {
+    if (code === 'KeyF') { toggleFullscreen(); return; }
     if (state === 'menu') {
       if (code === 'Digit1' || code === 'Numpad1') startGame(1);
       if (code === 'Digit2' || code === 'Numpad2') startGame(2);
       if (code === 'Digit3' || code === 'Numpad3') lobbyShow(true);
       if (code === 'KeyB') cycleBots();
+      if (code === 'KeyN') cycleNight();
     } else if (state === 'play') {
       if (code === 'KeyP' || code === 'Escape') state = 'paused';
       if (code === 'KeyC') followCam();
@@ -2654,6 +2909,9 @@
     if (G && G.result && (state === 'play' || state === 'paused')) {
       state = G.result;
       quiet(() => { if (state === 'win') { SFX.drone(0); SFX.dawn(); } else SFX.drone(0.02); });
+      // ganar desbloquea la noche siguiente y la deja elegida (la revancha la usa)
+      if (state === 'win' && G.night < NIGHTS.length) setNight(G.night + 1);
+      else if (state === 'over') setNight(G.night);
     }
     if (state === 'menu' || state === 'lobby') renderMenu();
     else if (state === 'play') renderGame();
